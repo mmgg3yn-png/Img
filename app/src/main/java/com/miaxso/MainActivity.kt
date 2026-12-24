@@ -116,6 +116,9 @@ class MainActivity : Activity(), TransferEngine.Listener {
             if (selectedPeer == null) toast("اختر الجهاز أولاً") else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), pickFolder)
         })
         addProgress(box)
+        box.addView(button("إيقاف مؤقت", purple) { engine.pauseTransfer(); status.text = "تم إيقاف الإرسال مؤقتاً" })
+        box.addView(button("استئناف النقل", cyan) { engine.resumeTransfer(); status.text = "جارٍ استئناف الإرسال" })
+        box.addView(button("إلغاء النقل", purple) { engine.cancelTransfer(); status.text = "تم طلب إلغاء النقل" })
         setContentView(box)
     }
 
