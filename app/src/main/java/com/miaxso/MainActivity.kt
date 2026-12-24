@@ -224,7 +224,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
     private fun collectTreeFiles(tree: Uri): List<MiaxTransferFile> {
         val out = ArrayList<MiaxTransferFile>()
         val root = android.provider.DocumentsContract.getTreeDocumentId(tree)
-        fun walk(id: String) {
+        fun walk(id: String, relativePath: String) {
             val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
             contentResolver.query(children, arrayOf(
                 android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -239,16 +239,16 @@ class MainActivity : Activity(), TransferEngine.Listener {
                 while(cur.moveToNext()) {
                     val childId=cur.getString(idCol)
                     val name=cur.getString(nameCol) ?: "file"
-                    if(cur.getString(mimeCol)==android.provider.DocumentsContract.Document.MIME_TYPE_DIR) walk(childId)
+                    if(cur.getString(mimeCol)==android.provider.DocumentsContract.Document.MIME_TYPE_DIR) walk(childId, if (relativePath.isBlank()) name else "$relativePath/$name")
                     else {
                         val uri=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, childId)
                         val size=if(sizeCol>=0 && !cur.isNull(sizeCol)) cur.getLong(sizeCol) else -1L
-                        out.add(MiaxTransferFile(uri,name,size))
+                        out.add(MiaxTransferFile(uri,name,size,relativePath))
                     }
                 }
             }
         }
-        walk(root)
+        walk(root, "")
         return out
     }
 
