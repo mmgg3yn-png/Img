@@ -194,10 +194,11 @@ class MainActivity : Activity(), TransferEngine.Listener {
         contentResolver.query(uri, null, null, null, null)?.use { c ->
             if (c.moveToFirst()) {
                 val i = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
-                if (i >= 0) return c.getLong(i)
+                if (i >= 0 && !c.isNull(i)) return c.getLong(i)
             }
         }
-        return 0L
+        return try { contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L }
+        catch (_: Exception) { 0L }
     }
 
     override fun onStatus(message: String) {
