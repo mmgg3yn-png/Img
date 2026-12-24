@@ -1,4 +1,4 @@
-name: Android CI
+name: Miax_so Android Build
 on:
   push:
     branches: [ main ]
@@ -16,9 +16,13 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build debug APK
-        run: gradle assembleDebug
+        with:
+          gradle-version: '8.9'
+      - name: Build debug and release APKs
+        run: gradle assembleDebug assembleRelease
       - uses: actions/upload-artifact@v4
         with:
-          name: Miax_so-debug-APK
-          path: app/build/outputs/apk/debug/*.apk
+          name: Miax_so-APK
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
