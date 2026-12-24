@@ -37,7 +37,8 @@ class MainActivity : Activity(), TransferEngine.Listener {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(22, 26, 22, 22)
-            setBackgroundColor(bg)
+            background = MiaxGlass.background()
+            background = MiaxGlass.background()
         }
         val top = TextView(this).apply {
             text = "‹    $title"
@@ -81,7 +82,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
     private fun addCard(parent: LinearLayout, title: String, detail: String, accent: Int, action: () -> Unit) {
         val card = TextView(this).apply {
             text = "$title\n$detail"; textSize = 17f; setTextColor(Color.WHITE)
-            setPadding(20, 18, 20, 18); setBackgroundColor(panel); setOnClickListener { action() }
+            setPadding(20, 18, 20, 18); background = MiaxGlass.surface(); setOnClickListener { action() }
         }
         val lp = LinearLayout.LayoutParams(-1, -2); lp.setMargins(0, 7, 0, 7)
         parent.addView(card, lp)
@@ -182,7 +183,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
     }
 
     private fun button(text: String, accent: Int, action: () -> Unit) = Button(this).apply {
-        this.text = text; setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(34, 43, 75))
+        this.text = text; setTextColor(Color.WHITE); background = MiaxGlass.button()
         setOnClickListener { action() }
         val lp = LinearLayout.LayoutParams(-1, -2); lp.setMargins(0, 7, 0, 7); layoutParams = lp
     }
