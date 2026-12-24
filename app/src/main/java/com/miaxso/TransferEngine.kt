@@ -12,6 +12,8 @@ import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -154,10 +156,17 @@ class TransferEngine(private val context: Context) {
                         bytes.toByteArray()
                     }
                     writeEncryptedChunk(out, key, metadataBytes)
+                    val ackInput = DataInputStream(socket.getInputStream())
+                    val ack = DataInputStream(readEncryptedChunk(ackInput, key).inputStream())
+                    if (!ack.readBoolean()) throw IllegalStateException("رفض الهاتف المستقبل استقبال الملف")
+                    val resumeAt = ack.readLong()
+                    require(resumeAt >= 0 && (size < 0 || resumeAt <= size)) { "موضع الاستكمال غير صالح" }
                     context.contentResolver.openInputStream(uri).use { input ->
                         requireNotNull(input)
+                        skipFully(input, resumeAt)
                         val buffer = ByteArray(MAX_CHUNK)
-                        var sent = 0L
+                        var sent = resumeAt
+                        listener.onProgress(sent, size)
                         while (true) {
                             awaitTransferPermission()
                             val n = input.read(buffer)
@@ -168,7 +177,7 @@ class TransferEngine(private val context: Context) {
                     }
                     out.writeInt(0); out.flush(); socket.shutdownOutput()
                     val reply = DataInputStream(socket.getInputStream()).readUTF()
-                    if (reply != "OK") throw IllegalStateException(if (reply == "BAD_PIN") "رمز الاقتران غير صحيح" else "لم يتم تأكيد سلامة الملف")
+                    if (reply != "OK") throw IllegalStateException("لم يتم تأكيد سلامة الملف: $reply")
                 }
                 listener.onStatus("اكتمل الإرسال المشفر بنجاح")
             } catch (e: Exception) { listener.onError(e.message ?: "فشل الإرسال") }
@@ -249,10 +258,22 @@ class TransferEngine(private val context: Context) {
                 var accepted = false
                 listener.onIncoming(name, size) { accepted = it; latch.countDown() }
                 if (!latch.await(2, TimeUnit.MINUTES) || !accepted) {
-                    DataOutputStream(s.getOutputStream()).apply { writeUTF("REJECTED"); flush() }
+                    val denied = java.io.ByteArrayOutputStream().use { bytes ->
+                        DataOutputStream(bytes).use { it.writeBoolean(false); it.writeLong(0L) }
+                        bytes.toByteArray()
+                    }
+                    writeEncryptedChunk(DataOutputStream(s.getOutputStream()), key, denied)
                     return
                 }
-                val saved = saveIncoming(name, size, expected, raw, key, listener)
+                val partial = partialFile(name, expected)
+                if (size >= 0 && partial.exists() && partial.length() > size) partial.delete()
+                val resumeAt = if (size >= 0 && partial.exists()) partial.length() else 0L
+                val acceptedBytes = java.io.ByteArrayOutputStream().use { bytes ->
+                    DataOutputStream(bytes).use { it.writeBoolean(true); it.writeLong(resumeAt) }
+                    bytes.toByteArray()
+                }
+                writeEncryptedChunk(DataOutputStream(s.getOutputStream()), key, acceptedBytes)
+                val saved = saveIncoming(name, size, expected, resumeAt, raw, key, listener)
                 DataOutputStream(s.getOutputStream()).apply { writeUTF("OK"); flush() }
                 listener.onReceived(saved)
             } catch (e: javax.crypto.AEADBadTagException) {
@@ -272,59 +293,87 @@ class TransferEngine(private val context: Context) {
         return cipher.doFinal(encrypted)
     }
 
-    private fun saveIncoming(name: String, size: Long, expected: ByteArray, input: DataInputStream, key: SecretKeySpec, listener: Listener): String {
+    private fun saveIncoming(name: String, size: Long, expected: ByteArray, resumeAt: Long, input: DataInputStream, key: SecretKeySpec, listener: Listener): String {
         val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120).ifBlank { "received_file" }
         val dir = File(context.getExternalFilesDir(null), "received").apply { mkdirs() }
-        val temp = File.createTempFile("miax_", ".part", dir)
+        val temp = partialFile(safeName, expected)
         val digest = MessageDigest.getInstance("SHA-256")
         var received = 0L
-        try {
-            temp.outputStream().buffered(BUFFER_SIZE).use { out ->
-                var nextLength = input.readInt()
-                while (nextLength != 0) {
-                    require(nextLength in 1..MAX_CHUNK) { "حجم جزء النقل غير صالح" }
-                    val nonce = ByteArray(12); input.readFully(nonce)
-                    val encrypted = ByteArray(nextLength + 16); input.readFully(encrypted)
-                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce))
-                    val chunk = cipher.doFinal(encrypted)
-                    if (size >= 0 && received + chunk.size > size) throw IllegalStateException("تجاوز حجم الملف المعلن")
-                    out.write(chunk); digest.update(chunk); received += chunk.size
-                    if (received > 50L * 1024 * 1024 * 1024) throw IllegalStateException("الملف يتجاوز 50 GB")
-                    listener.onProgress(received, size)
-                    nextLength = input.readInt()
-                }
+        if (resumeAt > 0L) {
+            FileInputStream(temp).buffered(BUFFER_SIZE).use { prefix ->
+                val buffer = ByteArray(BUFFER_SIZE)
+                while (true) { val n = prefix.read(buffer); if (n < 0) break; digest.update(buffer, 0, n); received += n }
             }
-            if (size >= 0 && received != size) throw IllegalStateException("حجم الملف المستلم لا يطابق الحجم المعلن")
-            if (!MessageDigest.isEqual(expected, digest.digest())) throw IllegalStateException("فشل التحقق من سلامة الملف")
-            val uniqueName = uniqueFileName(safeName)
-            if (Build.VERSION.SDK_INT >= 29) {
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, uniqueName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Miax_so")
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
-                }
-                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: throw IllegalStateException("تعذر إنشاء الملف في مجلد التنزيلات")
-                try {
-                    context.contentResolver.openOutputStream(uri)?.use { output ->
-                        temp.inputStream().buffered().use { it.copyTo(output, BUFFER_SIZE) }
-                    } ?: throw IllegalStateException("تعذر كتابة الملف")
-                    val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                    context.contentResolver.update(uri, done, null, null)
-                    return "Download/Miax_so/$uniqueName"
-                } catch (e: Exception) {
-                    context.contentResolver.delete(uri, null, null)
-                    throw e
-                }
+            require(received == resumeAt) { "تعذر التحقق من الجزء المحفوظ للاستكمال" }
+        }
+        FileOutputStream(temp, true).buffered(BUFFER_SIZE).use { out ->
+            var nextLength = input.readInt()
+            while (nextLength != 0) {
+                require(nextLength in 1..MAX_CHUNK) { "حجم جزء النقل غير صالح" }
+                val nonce = ByteArray(12); input.readFully(nonce)
+                val encrypted = ByteArray(nextLength + 16); input.readFully(encrypted)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce))
+                val chunk = cipher.doFinal(encrypted)
+                if (size >= 0 && received + chunk.size > size) throw IllegalStateException("تجاوز حجم الملف المعلن")
+                out.write(chunk); digest.update(chunk); received += chunk.size
+                if (received > 50L * 1024 * 1024 * 1024) throw IllegalStateException("الملف يتجاوز 50 GB")
+                listener.onProgress(received, size)
+                nextLength = input.readInt()
             }
-            val legacyDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Miax_so").apply { mkdirs() }
-            val finalFile = File(legacyDir, uniqueName)
-            if (!temp.renameTo(finalFile)) throw IllegalStateException("تعذر حفظ الملف")
-            return finalFile.absolutePath
-        } finally {
-            if (temp.exists()) temp.delete()
+        }
+        if (size >= 0 && received != size) throw IllegalStateException("حجم الملف المستلم لا يطابق الحجم المعلن")
+        if (!MessageDigest.isEqual(expected, digest.digest())) {
+            temp.delete()
+            throw IllegalStateException("فشل التحقق من سلامة الملف")
+        }
+        val uniqueName = uniqueFileName(safeName)
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, uniqueName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Miax_so")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("تعذر إنشاء الملف في مجلد التنزيلات")
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { output ->
+                    temp.inputStream().buffered().use { it.copyTo(output, BUFFER_SIZE) }
+                } ?: throw IllegalStateException("تعذر كتابة الملف")
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                context.contentResolver.update(uri, done, null, null)
+                temp.delete()
+                return "Download/Miax_so/$uniqueName"
+            } catch (e: Exception) {
+                context.contentResolver.delete(uri, null, null)
+                throw e
+            }
+        }
+        val legacyDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Miax_so").apply { mkdirs() }
+        val finalFile = File(legacyDir, uniqueName)
+        if (!temp.renameTo(finalFile)) throw IllegalStateException("تعذر حفظ الملف")
+        return finalFile.absolutePath
+    }
+
+    private fun partialFile(name: String, expected: ByteArray): File {
+        val dir = File(context.getExternalFilesDir(null), "received").apply { mkdirs() }
+        val digest = MessageDigest.getInstance("SHA-256").digest(name.toByteArray(Charsets.UTF_8) + expected)
+        val id = digest.joinToString("") { "%02x".format(it) }
+        return File(dir, "$id.part")
+    }
+
+    private fun skipFully(input: java.io.InputStream, count: Long) {
+        var remaining = count
+        val buffer = ByteArray(8192)
+        while (remaining > 0) {
+            val skipped = input.skip(remaining)
+            if (skipped > 0) remaining -= skipped
+            else {
+                val n = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                if (n < 0) throw IllegalStateException("تعذر استكمال قراءة الملف من موضعه المحفوظ")
+                remaining -= n
+            }
         }
     }
 
