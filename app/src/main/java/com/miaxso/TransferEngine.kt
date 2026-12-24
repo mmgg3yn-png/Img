@@ -16,6 +16,12 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,6 +31,7 @@ data class MiaxPeer(val name: String, val host: InetAddress, val port: Int)
 class TransferEngine(private val context: Context) {
     interface Listener {
         fun onStatus(message: String)
+        fun onPairingCode(code: String)
         fun onProgress(done: Long, total: Long)
         fun onIncoming(name: String, size: Long, decision: (Boolean) -> Unit)
         fun onReceived(fileName: String)
@@ -33,12 +40,15 @@ class TransferEngine(private val context: Context) {
     companion object {
         const val SERVICE_TYPE = "_miaxso._tcp."
         private const val BUFFER_SIZE = 256 * 1024
+        private const val MAGIC = 0x4D585331
+        private const val MAX_CHUNK = 256 * 1024
     }
     private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private var server: ServerSocket? = null
     private var registration: NsdManager.RegistrationListener? = null
     private var discovery: NsdManager.DiscoveryListener? = null
     private val running = AtomicBoolean(false)
+    @Volatile private var pairingCode: String = ""
 
     fun startReceiving(listener: Listener) {
         if (!running.compareAndSet(false, true)) return
@@ -46,6 +56,8 @@ class TransferEngine(private val context: Context) {
             try {
                 val ss = ServerSocket(0).apply { reuseAddress = true }
                 server = ss
+                pairingCode = (SecureRandom().nextInt(900000) + 100000).toString()
+                listener.onPairingCode(pairingCode)
                 advertise(ss.localPort, listener)
                 listener.onStatus("جاهز للاستقبال — ابحث عن هذا الهاتف من الجهاز الآخر")
                 while (running.get()) {
@@ -99,9 +111,10 @@ class TransferEngine(private val context: Context) {
         catch (e: Exception) { listener.onError(e.message ?: "تعذر بدء البحث") }
     }
 
-    fun send(peer: MiaxPeer, uri: android.net.Uri, displayName: String, size: Long, listener: Listener) {
+    fun send(peer: MiaxPeer, uri: android.net.Uri, displayName: String, size: Long, pin: String, listener: Listener) {
         Thread {
             try {
+                require(pin.matches(Regex("[0-9]{6}"))) { "رمز الاقتران يجب أن يتكون من 6 أرقام" }
                 listener.onStatus("جارٍ تجهيز الملف والتحقق من بصمته…")
                 val digest = MessageDigest.getInstance("SHA-256")
                 context.contentResolver.openInputStream(uri).use { input ->
@@ -112,40 +125,71 @@ class TransferEngine(private val context: Context) {
                 val hash = digest.digest()
                 Socket().use { socket ->
                     socket.connect(java.net.InetSocketAddress(peer.host, peer.port), 15000)
+                    socket.soTimeout = 120000
                     socket.tcpNoDelay = true
                     val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), BUFFER_SIZE))
+                    val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+                    out.writeInt(MAGIC); out.write(salt)
+                    val key = deriveKey(pin, salt)
                     val safeName = displayName.substringAfterLast('/').take(240).ifBlank { "file" }
-                    out.writeUTF(safeName); out.writeLong(size); out.writeInt(hash.size); out.write(hash); out.flush()
+                    val metadataBytes = java.io.ByteArrayOutputStream().use { bytes ->
+                        DataOutputStream(bytes).use { meta ->
+                            meta.writeUTF(safeName); meta.writeLong(size); meta.writeInt(hash.size); meta.write(hash)
+                        }
+                        bytes.toByteArray()
+                    }
+                    writeEncryptedChunk(out, key, metadataBytes)
                     context.contentResolver.openInputStream(uri).use { input ->
                         requireNotNull(input)
-                        val buffer = ByteArray(BUFFER_SIZE)
+                        val buffer = ByteArray(MAX_CHUNK)
                         var sent = 0L
                         while (true) {
                             val n = input.read(buffer)
                             if (n < 0) break
-                            out.write(buffer, 0, n); sent += n; listener.onProgress(sent, size)
+                            writeEncryptedChunk(out, key, buffer.copyOf(n))
+                            sent += n; listener.onProgress(sent, size)
                         }
-                        out.flush()
                     }
-                    socket.shutdownOutput()
-                    if (DataInputStream(socket.getInputStream()).readUTF() != "OK") throw IllegalStateException("لم يتم تأكيد سلامة الملف")
+                    out.writeInt(0); out.flush(); socket.shutdownOutput()
+                    val reply = DataInputStream(socket.getInputStream()).readUTF()
+                    if (reply != "OK") throw IllegalStateException(if (reply == "BAD_PIN") "رمز الاقتران غير صحيح" else "لم يتم تأكيد سلامة الملف")
                 }
-                listener.onStatus("اكتمل الإرسال بنجاح")
+                listener.onStatus("اكتمل الإرسال المشفر بنجاح")
             } catch (e: Exception) { listener.onError(e.message ?: "فشل الإرسال") }
         }.start()
+    }
+
+    private fun deriveKey(pin: String, salt: ByteArray): SecretKeySpec {
+        val spec = PBEKeySpec(pin.toCharArray(), salt, 150000, 256)
+        val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        spec.clearPassword()
+        return SecretKeySpec(raw, "AES")
+    }
+
+    private fun writeEncryptedChunk(out: DataOutputStream, key: SecretKeySpec, plain: ByteArray) {
+        val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce))
+        val encrypted = cipher.doFinal(plain)
+        out.writeInt(plain.size); out.write(nonce); out.write(encrypted)
     }
 
     private fun handleIncoming(socket: Socket, listener: Listener) {
         socket.use { s ->
             try {
                 s.soTimeout = 120000
-                val input = DataInputStream(BufferedInputStream(s.getInputStream(), BUFFER_SIZE))
-                val name = input.readUTF().substringAfterLast('/').take(240).ifBlank { "received_file" }
-                val size = input.readLong()
+                val raw = DataInputStream(BufferedInputStream(s.getInputStream(), BUFFER_SIZE))
+                require(raw.readInt() == MAGIC) { "إصدار بروتوكول غير مدعوم" }
+                val salt = ByteArray(16); raw.readFully(salt)
+                val key = deriveKey(pairingCode, salt)
+                val first = readEncryptedChunk(raw, key)
+                val meta = DataInputStream(first.inputStream())
+                val name = meta.readUTF().substringAfterLast('/').take(240).ifBlank { "received_file" }
+                val size = meta.readLong()
                 require(size == -1L || size in 0..(50L * 1024 * 1024 * 1024)) { "حجم الملف غير صالح أو يتجاوز 50 GB" }
-                val hashLength = input.readInt()
+                val hashLength = meta.readInt()
                 require(hashLength == 32) { "بصمة الملف غير صالحة" }
-                val expected = ByteArray(hashLength); input.readFully(expected)
+                val expected = ByteArray(hashLength); meta.readFully(expected)
                 val latch = CountDownLatch(1)
                 var accepted = false
                 listener.onIncoming(name, size) { accepted = it; latch.countDown() }
@@ -153,63 +197,94 @@ class TransferEngine(private val context: Context) {
                     DataOutputStream(s.getOutputStream()).apply { writeUTF("REJECTED"); flush() }
                     return
                 }
-                val saved = saveIncoming(name, size, expected, input, listener)
+                val saved = saveIncoming(name, size, expected, raw, key, first, listener)
                 DataOutputStream(s.getOutputStream()).apply { writeUTF("OK"); flush() }
                 listener.onReceived(saved)
+            } catch (e: javax.crypto.AEADBadTagException) {
+                try { DataOutputStream(s.getOutputStream()).apply { writeUTF("BAD_PIN"); flush() } } catch (_: Exception) {}
+                listener.onError("رمز الاقتران غير صحيح أو البيانات تعرضت للتلاعب")
             } catch (e: Exception) { listener.onError(e.message ?: "تعذر استقبال الملف") }
         }
     }
 
-    private fun saveIncoming(name: String, size: Long, expected: ByteArray, input: DataInputStream, listener: Listener): String {
+    private fun readEncryptedChunk(input: DataInputStream, key: SecretKeySpec): ByteArray {
+        val length = input.readInt()
+        require(length in 1..MAX_CHUNK) { "حجم جزء النقل غير صالح" }
+        val nonce = ByteArray(12); input.readFully(nonce)
+        val encrypted = ByteArray(length + 16); input.readFully(encrypted)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce))
+        return cipher.doFinal(encrypted)
+    }
+
+    private fun saveIncoming(name: String, size: Long, expected: ByteArray, input: DataInputStream, key: SecretKeySpec, firstChunk: ByteArray, listener: Listener): String {
         val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120).ifBlank { "received_file" }
         val dir = File(context.getExternalFilesDir(null), "received").apply { mkdirs() }
-        val temp = File(dir, "$safeName.part")
+        val temp = File.createTempFile("miax_", ".part", dir)
         val digest = MessageDigest.getInstance("SHA-256")
-        temp.outputStream().buffered(BUFFER_SIZE).use { out ->
-            val buffer = ByteArray(BUFFER_SIZE); var received = 0L
-            while (size < 0 || received < size) {
-                val wanted = if (size < 0) buffer.size else minOf(buffer.size.toLong(), size - received).toInt()
-                val n = input.read(buffer, 0, wanted)
-                if (n < 0) {
-                    if (size >= 0 && received != size) throw IllegalStateException("انقطع الاتصال أثناء النقل")
-                    break
+        var received = 0L
+        try {
+            temp.outputStream().buffered(BUFFER_SIZE).use { out ->
+                var chunk = readEncryptedChunk(input, key)
+                while (true) {
+                    if (size >= 0 && received + chunk.size > size) throw IllegalStateException("تجاوز حجم الملف المعلن")
+                    out.write(chunk); digest.update(chunk); received += chunk.size
+                    if (received > 50L * 1024 * 1024 * 1024) throw IllegalStateException("الملف يتجاوز 50 GB")
+                    listener.onProgress(received, size)
+                    val nextLength = input.readInt()
+                    if (nextLength == 0) break
+                    require(nextLength in 1..MAX_CHUNK) { "حجم جزء النقل غير صالح" }
+                    val nonce = ByteArray(12); input.readFully(nonce)
+                    val encrypted = ByteArray(nextLength + 16); input.readFully(encrypted)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce))
+                    chunk = cipher.doFinal(encrypted)
                 }
-                out.write(buffer, 0, n); digest.update(buffer, 0, n); received += n
-                if (received > 50L * 1024 * 1024 * 1024) throw IllegalStateException("الملف يتجاوز 50 GB")
-                listener.onProgress(received, size)
             }
-        }
-        if (!MessageDigest.isEqual(expected, digest.digest())) {
-            temp.delete()
-            throw IllegalStateException("فشل التحقق من سلامة الملف")
-        }
-        if (Build.VERSION.SDK_INT >= 29) {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
-                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Miax_so")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            if (size >= 0 && received != size) throw IllegalStateException("حجم الملف المستلم لا يطابق الحجم المعلن")
+            if (!MessageDigest.isEqual(expected, digest.digest())) throw IllegalStateException("فشل التحقق من سلامة الملف")
+            val uniqueName = uniqueFileName(safeName)
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, uniqueName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Miax_so")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("تعذر إنشاء الملف في مجلد التنزيلات")
+                try {
+                    context.contentResolver.openOutputStream(uri)?.use { output ->
+                        temp.inputStream().buffered().use { it.copyTo(output, BUFFER_SIZE) }
+                    } ?: throw IllegalStateException("تعذر كتابة الملف")
+                    val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                    context.contentResolver.update(uri, done, null, null)
+                    return "Download/Miax_so/$uniqueName"
+                } catch (e: Exception) {
+                    context.contentResolver.delete(uri, null, null)
+                    throw e
+                }
             }
-            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("تعذر إنشاء الملف في مجلد التنزيلات")
-            try {
-                context.contentResolver.openOutputStream(uri)?.use { output ->
-                    temp.inputStream().buffered().use { it.copyTo(output, BUFFER_SIZE) }
-                } ?: throw IllegalStateException("تعذر كتابة الملف")
-                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                context.contentResolver.update(uri, done, null, null)
-                temp.delete()
-                return "Download/Miax_so/$safeName"
-            } catch (e: Exception) {
-                context.contentResolver.delete(uri, null, null)
-                throw e
-            }
+            val legacyDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Miax_so").apply { mkdirs() }
+            val finalFile = File(legacyDir, uniqueName)
+            if (!temp.renameTo(finalFile)) throw IllegalStateException("تعذر حفظ الملف")
+            return finalFile.absolutePath
+        } finally {
+            if (temp.exists()) temp.delete()
         }
-        val legacyDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Miax_so").apply { mkdirs() }
-        val finalFile = File(legacyDir, safeName)
-        if (finalFile.exists()) finalFile.delete()
-        if (!temp.renameTo(finalFile)) throw IllegalStateException("تعذر حفظ الملف")
-        return finalFile.absolutePath
+    }
+
+    private fun uniqueFileName(name: String): String {
+        val dir = File(context.getExternalFilesDir(null), "received")
+        var candidate = name
+        var index = 1
+        while (File(dir, candidate).exists()) {
+            val dot = name.lastIndexOf('.')
+            candidate = if (dot > 0) name.substring(0, dot) + " ($index)" + name.substring(dot)
+                else "$name ($index)"
+            index++
+        }
+        return candidate
     }
 
     fun stopDiscovery() {
