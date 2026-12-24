@@ -10,8 +10,8 @@ android {
         applicationId = "com.miaxso"
         minSdk = 23
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
         // Pure Kotlin/JVM code; no ABI-specific native libraries.
     }
     buildTypes {
