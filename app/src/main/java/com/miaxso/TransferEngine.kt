@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.content.ContentValues
+import android.os.Environment
+import android.provider.MediaStore
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -157,7 +160,7 @@ class TransferEngine(private val context: Context) {
     }
 
     private fun saveIncoming(name: String, size: Long, expected: ByteArray, input: DataInputStream, listener: Listener): String {
-        val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120)
+        val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120).ifBlank { "received_file" }
         val dir = File(context.getExternalFilesDir(null), "received").apply { mkdirs() }
         val temp = File(dir, "$safeName.part")
         val digest = MessageDigest.getInstance("SHA-256")
@@ -170,8 +173,33 @@ class TransferEngine(private val context: Context) {
                 listener.onProgress(received, size)
             }
         }
-        if (!MessageDigest.isEqual(expected, digest.digest())) { temp.delete(); throw IllegalStateException("فشل التحقق من سلامة الملف") }
-        val finalFile = File(dir, safeName)
+        if (!MessageDigest.isEqual(expected, digest.digest())) {
+            temp.delete()
+            throw IllegalStateException("فشل التحقق من سلامة الملف")
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Miax_so")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("تعذر إنشاء الملف في مجلد التنزيلات")
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { output ->
+                    temp.inputStream().buffered().use { it.copyTo(output, BUFFER_SIZE) }
+                } ?: throw IllegalStateException("تعذر كتابة الملف")
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                context.contentResolver.update(uri, done, null, null)
+                temp.delete()
+                return "Download/Miax_so/$safeName"
+            } catch (e: Exception) {
+                context.contentResolver.delete(uri, null, null)
+                throw e
+            }
+        }
+        val finalFile = File(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Miax_so").apply { mkdirs() }, safeName)
         if (finalFile.exists()) finalFile.delete()
         if (!temp.renameTo(finalFile)) throw IllegalStateException("تعذر حفظ الملف")
         return finalFile.absolutePath
