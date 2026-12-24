@@ -18,10 +18,9 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
-import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
+import javax.crypto.Mac
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -160,10 +159,19 @@ class TransferEngine(private val context: Context) {
     }
 
     private fun deriveKey(pin: String, salt: ByteArray): SecretKeySpec {
-        val spec = PBEKeySpec(pin.toCharArray(), salt, 150000, 256)
-        val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-        spec.clearPassword()
-        return SecretKeySpec(raw, "AES")
+        // PBKDF2-HMAC-SHA256 implemented with Mac for compatibility down to Android 6.
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(pin.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        val block = ByteArray(salt.size + 4)
+        System.arraycopy(salt, 0, block, 0, salt.size)
+        block[block.size - 1] = 1
+        var u = mac.doFinal(block)
+        val result = u.copyOf()
+        repeat(149999) {
+            u = mac.doFinal(u)
+            for (i in result.indices) result[i] = (result[i].toInt() xor u[i].toInt()).toByte()
+        }
+        return SecretKeySpec(result, "AES")
     }
 
     private fun writeEncryptedChunk(out: DataOutputStream, key: SecretKeySpec, plain: ByteArray) {
