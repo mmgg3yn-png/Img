@@ -304,7 +304,7 @@ class TransferEngine(private val context: Context) {
     }
 
     private fun saveIncoming(name: String, relativePath: String, size: Long, expected: ByteArray, resumeAt: Long, input: DataInputStream, key: SecretKeySpec, listener: Listener): String {
-        val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120).ifBlank { "received_file" }
+        val safeName = name.replace(Regex("[/:*?\"<>|]"), "_").replace(92.toChar(), '_').take(120).ifBlank { "received_file" }
         val dir = File(context.getExternalFilesDir(null), "received").apply { mkdirs() }
         val temp = partialFile(safeName, relativePath, expected)
         val digest = MessageDigest.getInstance("SHA-256")
@@ -368,7 +368,7 @@ class TransferEngine(private val context: Context) {
 
     private fun partialFile(name: String, relativePath: String, expected: ByteArray): File {
         val dir = File(context.getExternalFilesDir(null), "received").apply { mkdirs() }
-        val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120).ifBlank { "received_file" }
+        val safeName = name.replace(Regex("[/:*?\"<>|]"), "_").replace(92.toChar(), '_').take(120).ifBlank { "received_file" }
         val digest = MessageDigest.getInstance("SHA-256").digest((sanitizeRelativePath(relativePath) + "/" + safeName).toByteArray(Charsets.UTF_8) + expected)
         val id = digest.joinToString("") { "%02x".format(it) }
         return File(dir, "$id.part")
