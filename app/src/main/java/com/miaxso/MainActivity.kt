@@ -273,7 +273,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     override fun onDestroy() {
-        engine.stop()
+        if (isFinishing) engine.stop()
         super.onDestroy()
     }
 }
