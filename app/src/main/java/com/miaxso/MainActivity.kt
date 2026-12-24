@@ -235,7 +235,8 @@ class MainActivity : Activity(), TransferEngine.Listener {
     }
 
     private fun format(v: Long): String {
-        if (v < 0) return "غير معروف"\n        if (v < 1024) return "$v B"
+        if (v < 0) return "غير معروف"
+        if (v < 1024) return "$v B"
         val kb = v / 1024.0
         if (kb < 1024) return String.format("%.1f KB", kb)
         val mb = kb / 1024
