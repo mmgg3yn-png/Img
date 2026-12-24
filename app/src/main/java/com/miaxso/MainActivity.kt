@@ -22,6 +22,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
     private lateinit var progressText: TextView
     private val peers = ConcurrentHashMap<String, MiaxPeer>()
     private var selectedPeer: MiaxPeer? = null
+    private var pendingPin: String = ""
     private val pickFile = 4101
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -99,14 +100,14 @@ class MainActivity : Activity(), TransferEngine.Listener {
                         box.addView(button("📱  ${peer.name}  —  اختر", purple) {
                             selectedPeer = peer
                             engine.stopDiscovery()
-                            openPicker()
+                            askPairingPin()
                         })
                     }
                 }
             }
         })
         box.addView(button("اختيار ملف للإرسال", purple) {
-            if (selectedPeer == null) toast("ابحث عن جهاز واختره أولاً") else openPicker()
+            if (selectedPeer == null) toast("ابحث عن جهاز واختره أولاً") else askPairingPin()
         })
         addProgress(box)
         setContentView(box)
@@ -127,7 +128,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
             val name = queryName(uri)
             val size = querySize(uri)
             status.text = "جارٍ إرسال $name إلى ${peer.name}"
-            engine.send(peer, uri, name, size, this)
+            engine.send(peer, uri, name, size, pendingPin, this)
         }
     }
 
@@ -136,6 +137,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
         status = label("شغّل الاستقبال هنا، ثم ابحث عن هذا الهاتف من الهاتف المرسل.")
         box.addView(status)
         box.addView(button("تشغيل الاستقبال", cyan) { engine.startReceiving(this) })
+        box.addView(label("سيظهر رمز اقتران من 6 أرقام بعد تشغيل الاستقبال. لا تشاركه إلا مع الشخص الذي تريد استقبال ملف منه."))
         box.addView(button("إيقاف الاستقبال", purple) { engine.stop(); status.text = "تم إيقاف الاستقبال" })
         addProgress(box)
         setContentView(box)
@@ -206,6 +208,27 @@ class MainActivity : Activity(), TransferEngine.Listener {
         }
         return try { contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L }
         catch (_: Exception) { -1L }
+    }
+
+    private fun askPairingPin() {
+        val field = EditText(this).apply {
+            hint = "رمز الاقتران من الهاتف المستقبل"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(android.text.InputFilter.LengthFilter(6))
+        }
+        AlertDialog.Builder(this).setTitle("اقتران آمن")
+            .setMessage("أدخل رمز الاقتران الظاهر على الهاتف المستقبل.")
+            .setView(field)
+            .setPositiveButton("متابعة") { _, _ ->
+                val pin = field.text.toString()
+                if (!pin.matches(Regex("[0-9]{6}"))) toast("أدخل رمزاً من 6 أرقام")
+                else { pendingPin = pin; openPicker() }
+            }
+            .setNegativeButton("إلغاء", null).show()
+    }
+
+    override fun onPairingCode(code: String) {
+        runOnUiThread { if (::status.isInitialized) status.text = "رمز الاقتران الآمن: $code\\nأدخل هذا الرمز في الهاتف المرسل. لا تشاركه مع غير الشخص المقصود." }
     }
 
     override fun onStatus(message: String) {
