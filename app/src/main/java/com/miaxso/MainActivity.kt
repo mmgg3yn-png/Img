@@ -156,6 +156,13 @@ class MainActivity : Activity(), TransferEngine.Listener {
             }
             setContentView(web)
         })
+        box.addView(button("🧠 لعبة الذاكرة", purple) {
+            val web = WebView(this).apply {
+                settings.javaScriptEnabled = true
+                loadUrl("file:///android_asset/games/memory.html")
+            }
+            setContentView(web)
+        })
         box.addView(label("الألعاب تعمل على الهاتف دون إنترنت."))
         setContentView(box)
     }
