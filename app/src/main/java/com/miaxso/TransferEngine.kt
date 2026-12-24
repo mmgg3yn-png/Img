@@ -197,7 +197,7 @@ class TransferEngine(private val context: Context) {
                     DataOutputStream(s.getOutputStream()).apply { writeUTF("REJECTED"); flush() }
                     return
                 }
-                val saved = saveIncoming(name, size, expected, raw, key, first, listener)
+                val saved = saveIncoming(name, size, expected, raw, key, listener)
                 DataOutputStream(s.getOutputStream()).apply { writeUTF("OK"); flush() }
                 listener.onReceived(saved)
             } catch (e: javax.crypto.AEADBadTagException) {
@@ -217,7 +217,7 @@ class TransferEngine(private val context: Context) {
         return cipher.doFinal(encrypted)
     }
 
-    private fun saveIncoming(name: String, size: Long, expected: ByteArray, input: DataInputStream, key: SecretKeySpec, firstChunk: ByteArray, listener: Listener): String {
+    private fun saveIncoming(name: String, size: Long, expected: ByteArray, input: DataInputStream, key: SecretKeySpec, listener: Listener): String {
         val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120).ifBlank { "received_file" }
         val dir = File(context.getExternalFilesDir(null), "received").apply { mkdirs() }
         val temp = File.createTempFile("miax_", ".part", dir)
@@ -225,20 +225,19 @@ class TransferEngine(private val context: Context) {
         var received = 0L
         try {
             temp.outputStream().buffered(BUFFER_SIZE).use { out ->
-                var chunk = readEncryptedChunk(input, key)
-                while (true) {
-                    if (size >= 0 && received + chunk.size > size) throw IllegalStateException("تجاوز حجم الملف المعلن")
-                    out.write(chunk); digest.update(chunk); received += chunk.size
-                    if (received > 50L * 1024 * 1024 * 1024) throw IllegalStateException("الملف يتجاوز 50 GB")
-                    listener.onProgress(received, size)
-                    val nextLength = input.readInt()
-                    if (nextLength == 0) break
+                var nextLength = input.readInt()
+                while (nextLength != 0) {
                     require(nextLength in 1..MAX_CHUNK) { "حجم جزء النقل غير صالح" }
                     val nonce = ByteArray(12); input.readFully(nonce)
                     val encrypted = ByteArray(nextLength + 16); input.readFully(encrypted)
                     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                     cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce))
-                    chunk = cipher.doFinal(encrypted)
+                    val chunk = cipher.doFinal(encrypted)
+                    if (size >= 0 && received + chunk.size > size) throw IllegalStateException("تجاوز حجم الملف المعلن")
+                    out.write(chunk); digest.update(chunk); received += chunk.size
+                    if (received > 50L * 1024 * 1024 * 1024) throw IllegalStateException("الملف يتجاوز 50 GB")
+                    listener.onProgress(received, size)
+                    nextLength = input.readInt()
                 }
             }
             if (size >= 0 && received != size) throw IllegalStateException("حجم الملف المستلم لا يطابق الحجم المعلن")
@@ -275,7 +274,11 @@ class TransferEngine(private val context: Context) {
     }
 
     private fun uniqueFileName(name: String): String {
-        val dir = File(context.getExternalFilesDir(null), "received")
+        val dir = if (Build.VERSION.SDK_INT >= 29) {
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Miax_so")
+        } else {
+            File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Miax_so")
+        }
         var candidate = name
         var index = 1
         while (File(dir, candidate).exists()) {
