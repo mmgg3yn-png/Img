@@ -187,30 +187,38 @@ class TransferEngine(private val context: Context) {
     fun sendBatch(peer: MiaxPeer, files: List<MiaxTransferFile>, pin: String, listener: Listener) {
         cancelled = false
         paused = false
+        val serviceIntent = android.content.Intent(context, TransferForegroundService::class.java).apply { action = TransferForegroundService.ACTION_START }
+        if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(serviceIntent) else context.startService(serviceIntent)
         Thread {
-            for ((index, file) in files.withIndex()) {
-                val latch = CountDownLatch(1)
-                var failed = false
-                val relay = object : Listener {
-                    override fun onStatus(message: String) {
-                        listener.onStatus("(${index + 1}/${files.size}) $message")
-                        if (message == "اكتمل الإرسال المشفر بنجاح") latch.countDown()
+            try {
+                for ((index, file) in files.withIndex()) {
+                    val latch = CountDownLatch(1)
+                    var failed = false
+                    val relay = object : Listener {
+                        override fun onStatus(message: String) {
+                            listener.onStatus("(\${index + 1}/\${files.size}) $message")
+                            if (message == "اكتمل الإرسال المشفر بنجاح") latch.countDown()
+                        }
+                        override fun onPairingCode(code: String) {}
+                        override fun onProgress(done: Long, total: Long) { listener.onProgress(done, total) }
+                        override fun onIncoming(name: String, size: Long, decision: (Boolean) -> Unit) { decision(false) }
+                        override fun onReceived(fileName: String) {}
+                        override fun onError(message: String) {
+                            failed = true
+                            listener.onError("\${file.name}: $message")
+                            latch.countDown()
+                        }
                     }
-                    override fun onPairingCode(code: String) {}
-                    override fun onProgress(done: Long, total: Long) { listener.onProgress(done, total) }
-                    override fun onIncoming(name: String, size: Long, decision: (Boolean) -> Unit) { decision(false) }
-                    override fun onReceived(fileName: String) {}
-                    override fun onError(message: String) {
-                        failed = true
-                        listener.onError("${file.name}: $message")
-                        latch.countDown()
-                    }
+                    send(peer, file.uri, file.name, file.size, pin, relay, file.relativePath)
+                    latch.await()
+                    if (failed || cancelled) return@Thread
                 }
-                send(peer, file.uri, file.name, file.size, pin, relay, file.relativePath)
-                latch.await()
-                if (failed) return@Thread
+                listener.onStatus("اكتمل إرسال جميع الملفات (\${files.size})")
+            } catch (e: Exception) {
+                listener.onError(e.message ?: "توقف الإرسال")
+            } finally {
+                context.stopService(android.content.Intent(context, TransferForegroundService::class.java))
             }
-            listener.onStatus("اكتمل إرسال جميع الملفات (${files.size})")
         }.start()
     }
 
