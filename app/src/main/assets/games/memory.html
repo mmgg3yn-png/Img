@@ -1,0 +1,10 @@
+<!doctype html><html lang="ar"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Miax_so Memory</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080d20;color:#fff;font:16px system-ui;display:grid;place-items:center;min-height:100vh}main{width:min(94vw,430px);text-align:center}h1{color:#53e5ff}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}.tile{aspect-ratio:1;border:0;border-radius:14px;background:#182448;color:#fff;font-size:30px}.tile.open{background:#30446f}.tile.done{background:#174d59}button#reset{margin:16px;padding:12px 22px;border:0;border-radius:12px;background:linear-gradient(120deg,#13c9ef,#873cff);color:white;font-weight:700}
+</style><main><h1>Miax_so • الذاكرة</h1><p>اعثر على الأزواج المتطابقة</p><p>المحاولات: <b id="moves">0</b></p><div class="grid" id="grid"></div><button id="reset" onclick="start()">لعبة جديدة</button></main>
+<script>
+const symbols=['🚀','🎮','🍀','🌙','⚡','💎','🎧','🔥'];let first=null,lock=false,moves=0,matched=0;
+function start(){let deck=[...symbols,...symbols].sort(()=>Math.random()-.5);first=null;lock=false;moves=0;matched=0;document.getElementById('moves').textContent='0';const grid=document.getElementById('grid');grid.innerHTML='';deck.forEach((v,i)=>{let b=document.createElement('button');b.className='tile';b.textContent='?';b.onclick=()=>flip(b,v);grid.appendChild(b)})}
+function flip(b,v){if(lock||b.classList.contains('open')||b.classList.contains('done'))return;b.classList.add('open');b.textContent=v;if(!first){first={b,v};return}moves++;document.getElementById('moves').textContent=moves;if(first.v===v){first.b.classList.add('done');b.classList.add('done');matched++;first=null;if(matched===8)setTimeout(()=>alert('ممتاز! أكملت اللعبة.'),250)}else{let prev=first.b;first=null;lock=true;setTimeout(()=>{prev.classList.remove('open');prev.textContent='?';b.classList.remove('open');b.textContent='?';lock=false},650)}}
+start();
+</script></main></html>
