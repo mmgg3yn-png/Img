@@ -24,6 +24,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
     private var selectedPeer: MiaxPeer? = null
     private var pendingPin: String = ""
     private val pickFile = 4101
+    private val pickFolder = 4102
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,6 +71,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
         box.addView(sub)
         addCard(box, "إرسال ملفات", "اكتشف الأجهزة القريبة وأرسل ملفاتك", cyan) { showSend() }
         addCard(box, "استقبال ملفات", "اجعل هاتفك جاهزاً لاستقبال الملفات", purple) { showReceive() }
+        addCard(box, "سجل عمليات النقل", "الملفات المرسلة والمستلمة", cyan) { showHistory() }
         addCard(box, "ألعاب بدون إنترنت", "التعبان وألعاب خفيفة", cyan) { showGames() }
         addCard(box, "الإعدادات وحقوق المطوّر", "معلومات التطبيق وحقوق الملكية", purple) { showAbout() }
         box.addView(TextView(this).apply {
@@ -107,8 +109,11 @@ class MainActivity : Activity(), TransferEngine.Listener {
                 }
             }
         })
-        box.addView(button("اختيار ملف للإرسال", purple) {
+        box.addView(button("اختيار ملفات للإرسال", purple) {
             if (selectedPeer == null) toast("ابحث عن جهاز واختره أولاً") else askPairingPin()
+        })
+        box.addView(button("إرسال مجلد كامل", cyan) {
+            if (selectedPeer == null) toast("اختر الجهاز أولاً") else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), pickFolder)
         })
         addProgress(box)
         setContentView(box)
@@ -123,6 +128,25 @@ class MainActivity : Activity(), TransferEngine.Listener {
     @Deprecated("Legacy activity result callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == pickFolder && resultCode == RESULT_OK) {
+            val tree = data?.data ?: return
+            try { contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+            val peer = selectedPeer ?: return toast("اختر الجهاز أولاً")
+            val files = collectTreeFiles(tree)
+            if (files.isEmpty()) return toast("المجلد فارغ أو لا يمكن قراءته")
+            val pinField = EditText(this).apply { hint = "رمز الاستقبال من 6 أرقام"; inputType = android.text.InputType.TYPE_CLASS_NUMBER; filters = arrayOf(android.text.InputFilter.LengthFilter(6)) }
+            AlertDialog.Builder(this).setTitle("رمز الاقتران").setView(pinField)
+                .setPositiveButton("إرسال") { _, _ ->
+                    val pin = pinField.text.toString()
+                    if (!pin.matches(Regex("[0-9]{6}"))) toast("رمز غير صالح")
+                    else {
+                        status.text = "جارٍ إرسال ${files.size} ملف من المجلد"
+                        engine.sendBatch(peer, files, pin, this)
+                        MiaxHistory.add(this, "مرسل", files.joinToString { it.name }, files.sumOf { it.size.coerceAtLeast(0) })
+                    }
+                }.setNegativeButton("إلغاء", null).show()
+            return
+        }
         if (requestCode == pickFile && resultCode == RESULT_OK) {
             val peer = selectedPeer ?: return toast("اختر الجهاز أولاً")
             val uris = ArrayList<Uri>()
@@ -133,6 +157,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
             val files = uris.map { uri -> MiaxTransferFile(uri, queryName(uri), querySize(uri)) }
             status.text = "جارٍ إرسال ${files.size} ملف إلى ${peer.name}"
             engine.sendBatch(peer, files, pendingPin, this)
+            MiaxHistory.add(this, "مرسل", files.joinToString { it.name }, files.sumOf { it.size.coerceAtLeast(0) })
         }
     }
 
@@ -151,6 +176,48 @@ class MainActivity : Activity(), TransferEngine.Listener {
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
         progressText = label("")
         box.addView(progress); box.addView(progressText)
+    }
+
+    private fun showHistory() {
+        val box = page("سجل النقل")
+        val entries = MiaxHistory.read(this)
+        if (entries.isEmpty()) box.addView(label("لا توجد عمليات نقل بعد."))
+        else entries.asReversed().forEach { item ->
+            box.addView(label("${item.direction} • ${item.name}\n${item.whenText}\n${format(item.bytes)}"))
+        }
+        box.addView(button("مسح السجل", purple) { MiaxHistory.clear(this); showHistory() })
+        setContentView(box)
+    }
+
+    private fun collectTreeFiles(tree: Uri): List<MiaxTransferFile> {
+        val out = ArrayList<MiaxTransferFile>()
+        val root = android.provider.DocumentsContract.getTreeDocumentId(tree)
+        fun walk(id: String) {
+            val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+            contentResolver.query(children, arrayOf(
+                android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+                android.provider.DocumentsContract.Document.COLUMN_SIZE
+            ), null, null, null)?.use { cur ->
+                val idCol=cur.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol=cur.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol=cur.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeCol=cur.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_SIZE)
+                while(cur.moveToNext()) {
+                    val childId=cur.getString(idCol)
+                    val name=cur.getString(nameCol) ?: "file"
+                    if(cur.getString(mimeCol)==android.provider.DocumentsContract.Document.MIME_TYPE_DIR) walk(childId)
+                    else {
+                        val uri=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, childId)
+                        val size=if(sizeCol>=0 && !cur.isNull(sizeCol)) cur.getLong(sizeCol) else -1L
+                        out.add(MiaxTransferFile(uri,name,size))
+                    }
+                }
+            }
+        }
+        walk(root)
+        return out
     }
 
     private fun showGames() {
@@ -256,7 +323,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
         }
     }
 
-    override fun onReceived(fileName: String) { runOnUiThread { toast("تم حفظ الملف: $fileName") } }
+    override fun onReceived(fileName: String) { runOnUiThread { MiaxHistory.add(this, "مستلم", fileName, 0); toast("تم حفظ الملف: $fileName") } }
     override fun onError(message: String) {
         runOnUiThread { if (::status.isInitialized) status.text = "خطأ: $message"; toast(message) }
     }
