@@ -11,10 +11,13 @@ Miax_so is an Android file-sharing app with a Liquid Glass-inspired interface an
 - Liquid Glass-inspired translucent gradient cards, bright glass edges, elevation and touch-drag interaction.
 - Nearby device discovery over the same Wi-Fi network using Android NSD.
 - Six-digit receiver pairing code and incoming-transfer approval.
-- Multi-file sending and folder selection (folder contents are sent as a file batch).
+- Multi-file sending and folder selection; nested subfolder paths are preserved at the receiver.
 - AES-256-GCM authenticated encryption with per-transfer salt and PBKDF2-HMAC-SHA256.
 - SHA-256 file integrity verification before successful completion.
 - Pause, resume and cancel controls for an active sending session.
+- Resumable transfers: interrupted transfers retain a partial file and negotiate a verified byte offset on the next attempt.
+- Bluetooth RFCOMM fallback for devices already paired in Android Bluetooth settings.
+- Foreground notification while sending or receiving to improve survival when the app is backgrounded.
 - Local transfer history stored on-device.
 - Received files saved to Download/Miax_so on Android 10+.
 - Offline Snake and Memory mini-games.
@@ -22,10 +25,10 @@ Miax_so is an Android file-sharing app with a Liquid Glass-inspired interface an
 - GitHub Actions builds debug and release APK artifacts.
 
 ## Important limitations
-- Device discovery and transfer currently require both phones to be on the same Wi-Fi network.
-- Pause/resume applies to a live transfer session; reconnecting after a dropped connection and continuing from a saved byte offset is not implemented yet.
-- Wi-Fi Direct connection setup and Bluetooth fallback are not implemented yet.
-- The foreground notification is started for receive mode, but the transfer engine is still hosted by the activity; background survival after the activity/process is removed is not guaranteed.
+- Wi-Fi discovery still requires both phones on the same Wi-Fi network. Bluetooth transfer works only after the two phones are paired in Android Bluetooth settings.
+- Wi-Fi Direct setup is not implemented yet.
+- Resume is negotiated from a saved partial file, but it still needs physical-device interruption/reconnect testing. Unknown-size content providers restart from zero.
+- The foreground service improves background priority, but the transfer engine is not yet fully owned/recreated by the service; process death or force-stop can still interrupt a transfer.
 - Multi-recipient simultaneous transfer is not implemented.
 - A release APK is not store-signed unless a signing key is configured.
 - Actual transfer speed and reliability require testing between two physical Android devices.
