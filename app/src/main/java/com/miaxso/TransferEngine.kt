@@ -42,7 +42,7 @@ class TransferEngine(private val context: Context) {
     companion object {
         const val SERVICE_TYPE = "_miaxso._tcp."
         private const val BUFFER_SIZE = 256 * 1024
-        private const val MAGIC = 0x4D585331
+        private const val MAGIC = 0x4D585332
         private const val MAX_CHUNK = 256 * 1024
     }
     private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -277,6 +277,7 @@ class TransferEngine(private val context: Context) {
                 val partial = partialFile(name, relativePath, expected)
                 if (size >= 0 && partial.exists() && partial.length() > size) partial.delete()
                 val resumeAt = if (size >= 0 && partial.exists()) partial.length() else 0L
+                if (size < 0) partial.delete()
                 val acceptedBytes = java.io.ByteArrayOutputStream().use { bytes ->
                     DataOutputStream(bytes).use { it.writeBoolean(true); it.writeLong(resumeAt) }
                     bytes.toByteArray()
@@ -367,7 +368,8 @@ class TransferEngine(private val context: Context) {
 
     private fun partialFile(name: String, relativePath: String, expected: ByteArray): File {
         val dir = File(context.getExternalFilesDir(null), "received").apply { mkdirs() }
-        val digest = MessageDigest.getInstance("SHA-256").digest((relativePath + "/" + name).toByteArray(Charsets.UTF_8) + expected)
+        val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120).ifBlank { "received_file" }
+        val digest = MessageDigest.getInstance("SHA-256").digest((sanitizeRelativePath(relativePath) + "/" + safeName).toByteArray(Charsets.UTF_8) + expected)
         val id = digest.joinToString("") { "%02x".format(it) }
         return File(dir, "$id.part")
     }
@@ -386,7 +388,7 @@ class TransferEngine(private val context: Context) {
         }
     }
 
-    private fun sanitizeRelativePath(path: String): String = path.replace('\\\\', '/').split('/').map { it.trim().replace(Regex("[^A-Za-z0-9 _.-]"), "_") }.filter { it.isNotBlank() && it != "." && it != ".." }.joinToString("/")
+    private fun sanitizeRelativePath(path: String): String = path.split('/').map { it.trim().replace(Regex("[^A-Za-z0-9 _.-]"), "_") }.filter { it.isNotBlank() && it != "." && it != ".." }.joinToString("/")
 
     private fun uniqueFileName(name: String, relativePath: String): String {
         val dir = if (Build.VERSION.SDK_INT >= 29) {
