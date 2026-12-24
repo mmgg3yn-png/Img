@@ -204,8 +204,8 @@ class MainActivity : Activity(), TransferEngine.Listener {
                 if (i >= 0 && !c.isNull(i)) return c.getLong(i)
             }
         }
-        return try { contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L }
-        catch (_: Exception) { 0L }
+        return try { contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L }
+        catch (_: Exception) { -1L }
     }
 
     override fun onStatus(message: String) {
@@ -222,7 +222,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
     override fun onIncoming(name: String, size: Long, decision: (Boolean) -> Unit) {
         runOnUiThread {
             AlertDialog.Builder(this).setTitle("ملف وارد")
-                .setMessage("هل تريد استقبال $name؟\nالحجم: ${format(size)}")
+                .setMessage("هل تريد استقبال $name؟\nالحجم: ${if (size < 0) "غير معروف" else format(size)}")
                 .setPositiveButton("استقبال") { _, _ -> decision(true) }
                 .setNegativeButton("رفض") { _, _ -> decision(false) }
                 .setOnCancelListener { decision(false) }.show()
@@ -235,7 +235,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
     }
 
     private fun format(v: Long): String {
-        if (v < 1024) return "$v B"
+        if (v < 0) return "غير معروف"\n        if (v < 1024) return "$v B"
         val kb = v / 1024.0
         if (kb < 1024) return String.format("%.1f KB", kb)
         val mb = kb / 1024
