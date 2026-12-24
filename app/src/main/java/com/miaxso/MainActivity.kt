@@ -231,7 +231,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
     }
 
     override fun onPairingCode(code: String) {
-        runOnUiThread { if (::status.isInitialized) status.text = "رمز الاقتران الآمن: $code\\nأدخل هذا الرمز في الهاتف المرسل. لا تشاركه مع غير الشخص المقصود." }
+        runOnUiThread { if (::status.isInitialized) status.text = "رمز الاقتران الآمن: $code\nأدخل هذا الرمز في الهاتف المرسل. لا تشاركه مع غير الشخص المقصود." }
     }
 
     override fun onStatus(message: String) {
