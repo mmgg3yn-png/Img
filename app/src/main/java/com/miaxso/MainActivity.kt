@@ -1,85 +1,244 @@
 package com.miaxso
 
 import android.app.Activity
-import android.os.Bundle
+import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
-import android.view.Gravity
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.net.Uri
+import android.os.Bundle
+import android.webkit.WebView
+import android.widget.*
+import java.util.concurrent.ConcurrentHashMap
 
-class MainActivity : Activity() {
+class MainActivity : Activity(), TransferEngine.Listener {
     private val bg = Color.rgb(7, 10, 25)
+    private val panel = Color.rgb(22, 28, 51)
     private val cyan = Color.rgb(40, 220, 255)
     private val purple = Color.rgb(153, 80, 255)
+    private lateinit var engine: TransferEngine
+    private lateinit var status: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var progressText: TextView
+    private val peers = ConcurrentHashMap<String, MiaxPeer>()
+    private var selectedPeer: MiaxPeer? = null
+    private val pickFile = 4101
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        engine = TransferEngine(this)
         window.statusBarColor = bg
         window.navigationBarColor = bg
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(24, 36, 24, 24)
-            setBackgroundColor(bg)
-        }
-
-        val logo = TextView(this).apply {
-            text = "↻"
-            textSize = 68f
-            setTextColor(cyan)
-            gravity = Gravity.CENTER
-        }
-        root.addView(logo, LinearLayout.LayoutParams(-1, 112))
-
-        val title = TextView(this).apply {
-            text = "Miax_so"
-            textSize = 32f
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-        }
-        root.addView(title)
-
-        val subtitle = TextView(this).apply {
-            text = "Share anything. At incredible speed."
-            textSize = 14f
-            setTextColor(Color.LTGRAY)
-            gravity = Gravity.CENTER
-            setPadding(0, 8, 0, 28)
-        }
-        root.addView(subtitle)
-
-        root.addView(actionCard("SEND FILES", "Choose photos, videos, apps and documents", cyan))
-        root.addView(actionCard("RECEIVE FILES", "Discover nearby Miax_so devices", purple))
-        root.addView(actionCard("MINI GAMES", "Snake and more offline HTML games", cyan))
-        root.addView(actionCard("SETTINGS & ABOUT", "Your developer credits and app information", purple))
-
-        val footer = TextView(this).apply {
-            text = "© 2026 Miax_so — All rights reserved"
-            textSize = 11f
-            setTextColor(Color.GRAY)
-            gravity = Gravity.CENTER
-            setPadding(0, 28, 0, 0)
-        }
-        root.addView(footer)
-        setContentView(root)
+        showHome()
     }
 
-    private fun actionCard(label: String, detail: String, accent: Int): TextView =
-        TextView(this).apply {
-            text = "$label\n$detail"
-            textSize = 16f
-            setTextColor(Color.WHITE)
-            setPadding(20, 18, 20, 18)
-            setBackgroundColor(Color.rgb(22, 27, 49))
-            setOnClickListener {
-                // Feature screens are added in the next implementation stage.
-            }
-            val params = LinearLayout.LayoutParams(-1, -2)
-            params.setMargins(0, 8, 0, 8)
-            // Keep the initial screen lightweight on low-memory devices.
-            this.layoutParams = params
+    private fun page(title: String): LinearLayout {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(22, 26, 22, 22)
+            setBackgroundColor(bg)
         }
+        val top = TextView(this).apply {
+            text = "‹    $title"
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(0, 4, 0, 22)
+            setOnClickListener { showHome() }
+        }
+        layout.addView(top)
+        return layout
+    }
+
+    private fun showHome() {
+        val box = page("Miax_so")
+        val logo = TextView(this).apply {
+            text = "↔"; textSize = 64f; gravity = android.view.Gravity.CENTER; setTextColor(cyan)
+        }
+        box.addView(logo, LinearLayout.LayoutParams(-1, 96))
+        val title = TextView(this).apply {
+            text = "Miax_so"; textSize = 34f; gravity = android.view.Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+        }
+        box.addView(title)
+        val sub = TextView(this).apply {
+            text = "نقل ملفاتك بسرعة وخصوصية"; textSize = 14f
+            gravity = android.view.Gravity.CENTER; setTextColor(Color.LTGRAY); setPadding(0, 8, 0, 24)
+        }
+        box.addView(sub)
+        addCard(box, "إرسال ملفات", "اكتشف الأجهزة القريبة وأرسل ملفاتك", cyan) { showSend() }
+        addCard(box, "استقبال ملفات", "اجعل هاتفك جاهزاً لاستقبال الملفات", purple) { showReceive() }
+        addCard(box, "ألعاب بدون إنترنت", "التعبان وألعاب خفيفة", cyan) { showGames() }
+        addCard(box, "الإعدادات وحقوق المطوّر", "معلومات التطبيق وحقوق الملكية", purple) { showAbout() }
+        box.addView(TextView(this).apply {
+            text = "© 2026 Miax_so"; gravity = android.view.Gravity.CENTER
+            setTextColor(Color.GRAY); setPadding(0, 20, 0, 0)
+        })
+        setContentView(box)
+    }
+
+    private fun addCard(parent: LinearLayout, title: String, detail: String, accent: Int, action: () -> Unit) {
+        val card = TextView(this).apply {
+            text = "$title\n$detail"; textSize = 17f; setTextColor(Color.WHITE)
+            setPadding(20, 18, 20, 18); setBackgroundColor(panel); setOnClickListener { action() }
+        }
+        val lp = LinearLayout.LayoutParams(-1, -2); lp.setMargins(0, 7, 0, 7)
+        parent.addView(card, lp)
+    }
+
+    private fun showSend() {
+        val box = page("إرسال الملفات")
+        status = label("يجب أن يكون الهاتفان على شبكة Wi-Fi نفسها حالياً.")
+        box.addView(status)
+        box.addView(button("البحث عن أجهزة Miax_so", cyan) {
+            peers.clear()
+            engine.discover(this) { peer ->
+                runOnUiThread {
+                    if (!peers.containsKey(peer.name)) {
+                        peers[peer.name] = peer
+                        box.addView(button("📱  ${peer.name}  —  اختر", purple) {
+                            selectedPeer = peer
+                            engine.stopDiscovery()
+                            openPicker()
+                        })
+                    }
+                }
+            }
+        })
+        box.addView(button("اختيار ملف للإرسال", purple) {
+            if (selectedPeer == null) toast("ابحث عن جهاز واختره أولاً") else openPicker()
+        })
+        addProgress(box)
+        setContentView(box)
+    }
+
+    private fun openPicker() {
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+        }, pickFile)
+    }
+
+    @Deprecated("Legacy activity result callback")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == pickFile && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val peer = selectedPeer ?: return toast("اختر الجهاز أولاً")
+            val name = queryName(uri)
+            val size = querySize(uri)
+            status.text = "جارٍ إرسال $name إلى ${peer.name}"
+            engine.send(peer, uri, name, size, this)
+        }
+    }
+
+    private fun showReceive() {
+        val box = page("استقبال الملفات")
+        status = label("شغّل الاستقبال هنا، ثم ابحث عن هذا الهاتف من الهاتف المرسل.")
+        box.addView(status)
+        box.addView(button("تشغيل الاستقبال", cyan) { engine.startReceiving(this) })
+        box.addView(button("إيقاف الاستقبال", purple) { engine.stop(); status.text = "تم إيقاف الاستقبال" })
+        addProgress(box)
+        setContentView(box)
+    }
+
+    private fun addProgress(box: LinearLayout) {
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
+        progressText = label("")
+        box.addView(progress); box.addView(progressText)
+    }
+
+    private fun showGames() {
+        val box = page("ألعاب Miax_so")
+        box.addView(button("🐍 لعبة التعبان", cyan) {
+            val web = WebView(this).apply {
+                settings.javaScriptEnabled = true
+                loadUrl("file:///android_asset/games/snake.html")
+            }
+            setContentView(web)
+        })
+        box.addView(label("الألعاب تعمل على الهاتف دون إنترنت."))
+        setContentView(box)
+    }
+
+    private fun showAbout() {
+        val box = page("حول Miax_so")
+        box.addView(label("Miax_so\n\nتطبيق مشاركة ملفات محلي لنظام Android.\n\nالمطوّر ومالك المشروع: mmgg3yn-png\n\n© 2026 Miax_so — جميع الحقوق محفوظة.\n\nوضع النقل المحلي لا يرفع ملفاتك إلى خادم خارجي."))
+        box.addView(button("فتح مستودع GitHub", cyan) {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/mmgg3yn-png/Img")))
+        })
+        setContentView(box)
+    }
+
+    private fun button(text: String, accent: Int, action: () -> Unit) = Button(this).apply {
+        this.text = text; setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(34, 43, 75))
+        setOnClickListener { action() }
+        val lp = LinearLayout.LayoutParams(-1, -2); lp.setMargins(0, 7, 0, 7); layoutParams = lp
+    }
+
+    private fun label(text: String) = TextView(this).apply {
+        this.text = text; textSize = 15f; setTextColor(Color.LTGRAY); setPadding(0, 12, 0, 16)
+    }
+
+    private fun queryName(uri: Uri): String {
+        var name = "shared_file"
+        contentResolver.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (i >= 0) name = c.getString(i) ?: name
+            }
+        }
+        return name
+    }
+
+    private fun querySize(uri: Uri): Long {
+        contentResolver.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val i = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                if (i >= 0) return c.getLong(i)
+            }
+        }
+        return 0L
+    }
+
+    override fun onStatus(message: String) {
+        runOnUiThread { if (::status.isInitialized) status.text = message }
+    }
+
+    override fun onProgress(done: Long, total: Long) {
+        runOnUiThread {
+            if (::progress.isInitialized && total > 0) progress.progress = ((done * 1000 / total).coerceIn(0, 1000)).toInt()
+            if (::progressText.isInitialized) progressText.text = "${format(done)} / ${format(total)}"
+        }
+    }
+
+    override fun onIncoming(name: String, size: Long, decision: (Boolean) -> Unit) {
+        runOnUiThread {
+            AlertDialog.Builder(this).setTitle("ملف وارد")
+                .setMessage("هل تريد استقبال $name؟\nالحجم: ${format(size)}")
+                .setPositiveButton("استقبال") { _, _ -> decision(true) }
+                .setNegativeButton("رفض") { _, _ -> decision(false) }
+                .setOnCancelListener { decision(false) }.show()
+        }
+    }
+
+    override fun onReceived(fileName: String) { runOnUiThread { toast("تم حفظ الملف: $fileName") } }
+    override fun onError(message: String) {
+        runOnUiThread { if (::status.isInitialized) status.text = "خطأ: $message"; toast(message) }
+    }
+
+    private fun format(v: Long): String {
+        if (v < 1024) return "$v B"
+        val kb = v / 1024.0
+        if (kb < 1024) return String.format("%.1f KB", kb)
+        val mb = kb / 1024
+        if (mb < 1024) return String.format("%.1f MB", mb)
+        return String.format("%.2f GB", mb / 1024)
+    }
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    override fun onDestroy() {
+        engine.stop()
+        super.onDestroy()
+    }
 }
