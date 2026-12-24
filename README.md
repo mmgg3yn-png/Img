@@ -1,22 +1,34 @@
 # Miax_so
 
-A fast, privacy-first Android file sharing app with offline mini-games.
+Miax_so is an Android file-sharing app with offline mini-games.
 
-## Targets
-- Android ARM32 and ARM64 (pure Kotlin/JVM app; no native ABI restriction).
-- Nearby device discovery and direct local transfers.
-- Resumable, integrity-checked file transfer.
-- Offline HTML mini-games.
+## Android compatibility
+- Minimum Android version: Android 6.0 (API 23).
+- Pure Kotlin/JVM application code, with no ABI-specific native libraries; intended to install on ARM32 and ARM64 Android devices.
+- Build targets Android API 35.
 
-## Project status
-Early foundation. The current source includes an Android project skeleton, a first home screen, connectivity permissions, and an offline Snake prototype. Nearby discovery and the production transfer engine are not implemented yet.
+## Current implemented features
+- Nearby-device discovery on the same Wi-Fi network using Android Network Service Discovery (NSD).
+- TCP file transfer with a 256 KiB streaming buffer.
+- Incoming-transfer approval prompt on the receiving device.
+- SHA-256 integrity verification before the receiver confirms success.
+- Received files are saved under Download/Miax_so on Android 10+.
+- Offline HTML Snake and Memory mini-games.
+- Developer / ownership screen: mmgg3yn-png.
+- GitHub Actions workflow for debug and release APK builds.
+
+## Important limitations
+- Current discovery and transfer require both devices to be connected to the same local Wi-Fi network.
+- Wi-Fi Direct peer pairing, Bluetooth fallback, encrypted application-level transport, multi-recipient transfer, and interrupted-transfer resume are not implemented yet.
+- A release APK produced by CI is unsigned for store distribution unless a signing key is configured. Do not install APKs from untrusted sources.
+- Performance depends on the Wi-Fi hardware, access point, and both phones. No fixed speed is guaranteed.
 
 ## Build
-Open this repository in Android Studio with JDK 17 and Android Gradle Plugin 8.7.3, then build the `app` module.
+Use JDK 17, Gradle 8.9, Android Gradle Plugin 8.7.3, and Android SDK platform 35. Run:
+```sh
+gradle assembleDebug assembleRelease
+```
 
 ## Ownership
-Independent project. Developer/owner: **mmgg3yn-png**.
+Developer / repository owner: **mmgg3yn-png**.
 Copyright © 2026 Miax_so. All rights reserved.
-
-## Security
-Transfers are planned to use authenticated peer pairing, encrypted transport, and file integrity verification. This early foundation is not yet a production-ready transfer tool.
