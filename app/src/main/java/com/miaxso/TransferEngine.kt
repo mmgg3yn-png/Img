@@ -1,6 +1,10 @@
 package com.miaxso
 
 import android.content.Context
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothServerSocket
+import android.bluetooth.BluetoothSocket
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
@@ -14,6 +18,9 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.Closeable
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -26,8 +33,9 @@ import javax.crypto.Mac
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.UUID
 
-data class MiaxPeer(val name: String, val host: InetAddress, val port: Int)
+data class MiaxPeer(val name: String, val host: InetAddress?, val port: Int, val bluetoothDevice: BluetoothDevice? = null)
 data class MiaxTransferFile(val uri: android.net.Uri, val name: String, val size: Long, val relativePath: String = "")
 
 class TransferEngine(private val context: Context) {
@@ -44,9 +52,11 @@ class TransferEngine(private val context: Context) {
         private const val BUFFER_SIZE = 256 * 1024
         private const val MAGIC = 0x4D585332
         private const val MAX_CHUNK = 256 * 1024
+        private val BLUETOOTH_UUID: UUID = UUID.fromString("8b3f3d7a-9d52-4a5b-9b2c-6a4d4d584f31")
     }
     private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private var server: ServerSocket? = null
+    private var bluetoothServer: BluetoothServerSocket? = null
     private var registration: NsdManager.RegistrationListener? = null
     private var discovery: NsdManager.DiscoveryListener? = null
     private val running = AtomicBoolean(false)
@@ -77,14 +87,63 @@ class TransferEngine(private val context: Context) {
                 advertise(ss.localPort, listener)
                 listener.onStatus("جاهز للاستقبال — ابحث عن هذا الهاتف من الجهاز الآخر")
                 listener.onPairingCode(pairingCode)
+                startBluetoothReceiver(listener)
                 while (running.get()) {
                     val socket = ss.accept()
-                    Thread { handleIncoming(socket, listener) }.start()
+                    Thread { handleIncoming(socket, socket.getInputStream(), socket.getOutputStream(), listener) }.start()
                 }
             } catch (e: Exception) {
                 if (running.get()) listener.onError(e.message ?: "تعذر تشغيل الاستقبال")
             }
         }.start()
+    }
+
+    private fun startBluetoothReceiver(listener: Listener) {
+        try {
+            val adapter = BluetoothAdapter.getDefaultAdapter() ?: return
+            if (!adapter.isEnabled) {
+                listener.onStatus("Bluetooth غير مفعّل — استقبال Wi-Fi ما زال جاهزاً")
+                return
+            }
+            val btServer = adapter.listenUsingRfcommWithServiceRecord("Miax_so", BLUETOOTH_UUID)
+            bluetoothServer = btServer
+            Thread {
+                while (running.get()) {
+                    try {
+                        val client = btServer.accept()
+                        Thread { handleIncoming(client, client.inputStream, client.outputStream, listener) }.start()
+                    } catch (e: Exception) {
+                        if (running.get()) listener.onError("تعذر استقبال Bluetooth: ${e.message}")
+                        break
+                    }
+                }
+            }.start()
+        } catch (e: SecurityException) {
+            listener.onStatus("اسمح لتطبيق Miax_so باستخدام Bluetooth لتفعيل الاستقبال الاحتياطي")
+        } catch (e: Exception) {
+            listener.onStatus("تعذر تفعيل Bluetooth؛ سيبقى استقبال Wi-Fi متاحاً")
+        }
+    }
+
+    fun discoverBluetooth(listener: Listener, found: (MiaxPeer) -> Unit) {
+        try {
+            val adapter = BluetoothAdapter.getDefaultAdapter()
+                ?: throw IllegalStateException("هذا الهاتف لا يدعم Bluetooth")
+            if (!adapter.isEnabled) throw IllegalStateException("فعّل Bluetooth أولاً")
+            val devices = adapter.bondedDevices ?: emptySet<BluetoothDevice>()
+            if (devices.isEmpty()) {
+                listener.onStatus("لا توجد أجهزة Bluetooth مقترنة. اربط الهاتفين من إعدادات Bluetooth أولاً.")
+                return
+            }
+            devices.forEach { device ->
+                found(MiaxPeer(device.name ?: "Bluetooth device", null, 0, device))
+            }
+            listener.onStatus("اختر جهازاً مقترناً لإرسال الملفات عبر Bluetooth")
+        } catch (e: SecurityException) {
+            listener.onError("امنح Miax_so إذن Bluetooth ثم أعد المحاولة")
+        } catch (e: Exception) {
+            listener.onError(e.message ?: "تعذر البحث عبر Bluetooth")
+        }
     }
 
     private fun advertise(port: Int, listener: Listener) {
@@ -140,11 +199,28 @@ class TransferEngine(private val context: Context) {
                     while (true) { val n = input.read(b); if (n < 0) break; digest.update(b, 0, n) }
                 }
                 val hash = digest.digest()
-                Socket().use { socket ->
-                    socket.connect(java.net.InetSocketAddress(peer.host, peer.port), 15000)
+                val connection: Closeable
+                val inputStream: InputStream
+                val outputStream: OutputStream
+                if (peer.bluetoothDevice != null) {
+                    val bt = peer.bluetoothDevice.createRfcommSocketToServiceRecord(BLUETOOTH_UUID)
+                    listener.onStatus("جارٍ الاتصال عبر Bluetooth…")
+                    bt.connect()
+                    connection = bt
+                    inputStream = bt.inputStream
+                    outputStream = bt.outputStream
+                } else {
+                    val host = requireNotNull(peer.host) { "عنوان الجهاز غير متاح" }
+                    val socket = Socket()
+                    socket.connect(java.net.InetSocketAddress(host, peer.port), 15000)
                     socket.soTimeout = 120000
                     socket.tcpNoDelay = true
-                    val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), BUFFER_SIZE))
+                    connection = socket
+                    inputStream = socket.getInputStream()
+                    outputStream = socket.getOutputStream()
+                }
+                connection.use {
+                    val out = DataOutputStream(BufferedOutputStream(outputStream, BUFFER_SIZE))
                     val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
                     out.writeInt(MAGIC); out.write(salt)
                     val key = deriveKey(pin, salt)
@@ -156,7 +232,8 @@ class TransferEngine(private val context: Context) {
                         bytes.toByteArray()
                     }
                     writeEncryptedChunk(out, key, metadataBytes)
-                    val ackInput = DataInputStream(socket.getInputStream())
+                    out.flush()
+                    val ackInput = DataInputStream(inputStream)
                     val ack = DataInputStream(readEncryptedChunk(ackInput, key).inputStream())
                     if (!ack.readBoolean()) throw IllegalStateException("رفض الهاتف المستقبل استقبال الملف")
                     val resumeAt = ack.readLong()
@@ -175,8 +252,8 @@ class TransferEngine(private val context: Context) {
                             sent += n; listener.onProgress(sent, size)
                         }
                     }
-                    out.writeInt(0); out.flush(); socket.shutdownOutput()
-                    val reply = DataInputStream(socket.getInputStream()).readUTF()
+                    out.writeInt(0); out.flush()
+                    val reply = DataInputStream(inputStream).readUTF()
                     if (reply != "OK") throw IllegalStateException("لم يتم تأكيد سلامة الملف: $reply")
                 }
                 listener.onStatus("اكتمل الإرسال المشفر بنجاح")
@@ -246,12 +323,11 @@ class TransferEngine(private val context: Context) {
         out.writeInt(plain.size); out.write(nonce); out.write(encrypted)
     }
 
-    private fun handleIncoming(socket: Socket, listener: Listener) {
-        socket.use { s ->
+    private fun handleIncoming(connection: Closeable, inputStream: InputStream, outputStream: OutputStream, listener: Listener) {
+        connection.use {
             try {
-                s.soTimeout = 120000
-                val raw = DataInputStream(BufferedInputStream(s.getInputStream(), BUFFER_SIZE))
-                require(raw.readInt() == MAGIC) { "إصدار بروتوكول غير مدعوم" }
+                val raw = DataInputStream(BufferedInputStream(inputStream, BUFFER_SIZE))
+                require(raw.readInt() == MAGIC) { "إصدار بروتوكول غير مدعوم — حدّث التطبيق على الجهازين" }
                 val salt = ByteArray(16); raw.readFully(salt)
                 val key = deriveKey(pairingCode, salt)
                 val first = readEncryptedChunk(raw, key)
@@ -271,7 +347,7 @@ class TransferEngine(private val context: Context) {
                         DataOutputStream(bytes).use { it.writeBoolean(false); it.writeLong(0L) }
                         bytes.toByteArray()
                     }
-                    writeEncryptedChunk(DataOutputStream(s.getOutputStream()), key, denied)
+                    writeEncryptedChunk(DataOutputStream(outputStream), key, denied)
                     return
                 }
                 val partial = partialFile(name, relativePath, expected)
@@ -282,12 +358,12 @@ class TransferEngine(private val context: Context) {
                     DataOutputStream(bytes).use { it.writeBoolean(true); it.writeLong(resumeAt) }
                     bytes.toByteArray()
                 }
-                writeEncryptedChunk(DataOutputStream(s.getOutputStream()), key, acceptedBytes)
+                writeEncryptedChunk(DataOutputStream(outputStream), key, acceptedBytes)
                 val saved = saveIncoming(name, relativePath, size, expected, resumeAt, raw, key, listener)
-                DataOutputStream(s.getOutputStream()).apply { writeUTF("OK"); flush() }
+                DataOutputStream(outputStream).apply { writeUTF("OK"); flush() }
                 listener.onReceived(saved)
             } catch (e: javax.crypto.AEADBadTagException) {
-                try { DataOutputStream(s.getOutputStream()).apply { writeUTF("BAD_PIN"); flush() } } catch (_: Exception) {}
+                try { DataOutputStream(outputStream).apply { writeUTF("BAD_PIN"); flush() } } catch (_: Exception) {}
                 listener.onError("رمز الاقتران غير صحيح أو البيانات تعرضت للتلاعب")
             } catch (e: Exception) { listener.onError(e.message ?: "تعذر استقبال الملف") }
         }
@@ -418,6 +494,8 @@ class TransferEngine(private val context: Context) {
         registration = null
         try { server?.close() } catch (_: Exception) {}
         server = null
+        try { bluetoothServer?.close() } catch (_: Exception) {}
+        bluetoothServer = null
         context.stopService(android.content.Intent(context, TransferForegroundService::class.java))
     }
 }
