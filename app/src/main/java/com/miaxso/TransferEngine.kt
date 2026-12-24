@@ -52,6 +52,8 @@ class TransferEngine(private val context: Context) {
 
     fun startReceiving(listener: Listener) {
         if (!running.compareAndSet(false, true)) return
+        val serviceIntent = android.content.Intent(context, TransferForegroundService::class.java).apply { action = TransferForegroundService.ACTION_START }
+        if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(serviceIntent) else context.startService(serviceIntent)
         Thread {
             try {
                 val ss = ServerSocket(0).apply { reuseAddress = true }
@@ -337,5 +339,7 @@ class TransferEngine(private val context: Context) {
         registration = null
         try { server?.close() } catch (_: Exception) {}
         server = null
+        try { context.startService(android.content.Intent(context, TransferForegroundService::class.java).apply { action = TransferForegroundService.ACTION_STOP }) }
+        catch (_: Exception) { context.stopService(android.content.Intent(context, TransferForegroundService::class.java)) }
     }
 }
