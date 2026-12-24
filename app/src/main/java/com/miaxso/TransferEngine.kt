@@ -196,7 +196,7 @@ class TransferEngine(private val context: Context) {
                     var failed = false
                     val relay = object : Listener {
                         override fun onStatus(message: String) {
-                            listener.onStatus("(\${index + 1}/\${files.size}) $message")
+                            listener.onStatus("(${index + 1}/${files.size}) $message")
                             if (message == "اكتمل الإرسال المشفر بنجاح") latch.countDown()
                         }
                         override fun onPairingCode(code: String) {}
@@ -205,7 +205,7 @@ class TransferEngine(private val context: Context) {
                         override fun onReceived(fileName: String) {}
                         override fun onError(message: String) {
                             failed = true
-                            listener.onError("\${file.name}: $message")
+                            listener.onError("${file.name}: $message")
                             latch.countDown()
                         }
                     }
@@ -213,7 +213,7 @@ class TransferEngine(private val context: Context) {
                     latch.await()
                     if (failed || cancelled) return@Thread
                 }
-                listener.onStatus("اكتمل إرسال جميع الملفات (\${files.size})")
+                listener.onStatus("اكتمل إرسال جميع الملفات (${files.size})")
             } catch (e: Exception) {
                 listener.onError(e.message ?: "توقف الإرسال")
             } finally {
