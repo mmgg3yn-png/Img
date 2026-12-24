@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class MiaxPeer(val name: String, val host: InetAddress, val port: Int)
-data class MiaxTransferFile(val uri: android.net.Uri, val name: String, val size: Long)
+data class MiaxTransferFile(val uri: android.net.Uri, val name: String, val size: Long, val relativePath: String = "")
 
 class TransferEngine(private val context: Context) {
     interface Listener {
@@ -128,7 +128,7 @@ class TransferEngine(private val context: Context) {
         catch (e: Exception) { listener.onError(e.message ?: "تعذر بدء البحث") }
     }
 
-    fun send(peer: MiaxPeer, uri: android.net.Uri, displayName: String, size: Long, pin: String, listener: Listener) {
+    fun send(peer: MiaxPeer, uri: android.net.Uri, displayName: String, size: Long, pin: String, listener: Listener, relativePath: String = "") {
         Thread {
             try {
                 require(pin.matches(Regex("[0-9]{6}"))) { "رمز الاقتران يجب أن يتكون من 6 أرقام" }
@@ -151,7 +151,7 @@ class TransferEngine(private val context: Context) {
                     val safeName = displayName.substringAfterLast('/').take(240).ifBlank { "file" }
                     val metadataBytes = java.io.ByteArrayOutputStream().use { bytes ->
                         DataOutputStream(bytes).use { meta ->
-                            meta.writeUTF(safeName); meta.writeLong(size); meta.writeInt(hash.size); meta.write(hash)
+                            meta.writeUTF(safeName); meta.writeLong(size); meta.writeUTF(sanitizeRelativePath(relativePath)); meta.writeInt(hash.size); meta.write(hash)
                         }
                         bytes.toByteArray()
                     }
@@ -206,7 +206,7 @@ class TransferEngine(private val context: Context) {
                         latch.countDown()
                     }
                 }
-                send(peer, file.uri, file.name, file.size, pin, relay)
+                send(peer, file.uri, file.name, file.size, pin, relay, file.relativePath)
                 latch.await()
                 if (failed) return@Thread
             }
@@ -251,6 +251,7 @@ class TransferEngine(private val context: Context) {
                 val name = meta.readUTF().substringAfterLast('/').take(240).ifBlank { "received_file" }
                 val size = meta.readLong()
                 require(size == -1L || size in 0..(50L * 1024 * 1024 * 1024)) { "حجم الملف غير صالح أو يتجاوز 50 GB" }
+                val relativePath = sanitizeRelativePath(meta.readUTF())
                 val hashLength = meta.readInt()
                 require(hashLength == 32) { "بصمة الملف غير صالحة" }
                 val expected = ByteArray(hashLength); meta.readFully(expected)
@@ -265,7 +266,7 @@ class TransferEngine(private val context: Context) {
                     writeEncryptedChunk(DataOutputStream(s.getOutputStream()), key, denied)
                     return
                 }
-                val partial = partialFile(name, expected)
+                val partial = partialFile(name, relativePath, expected)
                 if (size >= 0 && partial.exists() && partial.length() > size) partial.delete()
                 val resumeAt = if (size >= 0 && partial.exists()) partial.length() else 0L
                 val acceptedBytes = java.io.ByteArrayOutputStream().use { bytes ->
@@ -273,7 +274,7 @@ class TransferEngine(private val context: Context) {
                     bytes.toByteArray()
                 }
                 writeEncryptedChunk(DataOutputStream(s.getOutputStream()), key, acceptedBytes)
-                val saved = saveIncoming(name, size, expected, resumeAt, raw, key, listener)
+                val saved = saveIncoming(name, relativePath, size, expected, resumeAt, raw, key, listener)
                 DataOutputStream(s.getOutputStream()).apply { writeUTF("OK"); flush() }
                 listener.onReceived(saved)
             } catch (e: javax.crypto.AEADBadTagException) {
@@ -293,10 +294,10 @@ class TransferEngine(private val context: Context) {
         return cipher.doFinal(encrypted)
     }
 
-    private fun saveIncoming(name: String, size: Long, expected: ByteArray, resumeAt: Long, input: DataInputStream, key: SecretKeySpec, listener: Listener): String {
+    private fun saveIncoming(name: String, relativePath: String, size: Long, expected: ByteArray, resumeAt: Long, input: DataInputStream, key: SecretKeySpec, listener: Listener): String {
         val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120).ifBlank { "received_file" }
         val dir = File(context.getExternalFilesDir(null), "received").apply { mkdirs() }
-        val temp = partialFile(safeName, expected)
+        val temp = partialFile(safeName, relativePath, expected)
         val digest = MessageDigest.getInstance("SHA-256")
         var received = 0L
         if (resumeAt > 0L) {
@@ -327,12 +328,12 @@ class TransferEngine(private val context: Context) {
             temp.delete()
             throw IllegalStateException("فشل التحقق من سلامة الملف")
         }
-        val uniqueName = uniqueFileName(safeName)
+        val uniqueName = uniqueFileName(safeName, relativePath)
         if (Build.VERSION.SDK_INT >= 29) {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, uniqueName)
                 put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Miax_so")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Miax_so" + if (relativePath.isBlank()) "" else "/$relativePath")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -344,21 +345,21 @@ class TransferEngine(private val context: Context) {
                 val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
                 context.contentResolver.update(uri, done, null, null)
                 temp.delete()
-                return "Download/Miax_so/$uniqueName"
+                return "Download/Miax_so/" + (if (relativePath.isBlank()) "" else "$relativePath/") + uniqueName
             } catch (e: Exception) {
                 context.contentResolver.delete(uri, null, null)
                 throw e
             }
         }
-        val legacyDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Miax_so").apply { mkdirs() }
+        val legacyDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Miax_so" + if (relativePath.isBlank()) "" else "/$relativePath").apply { mkdirs() }
         val finalFile = File(legacyDir, uniqueName)
         if (!temp.renameTo(finalFile)) throw IllegalStateException("تعذر حفظ الملف")
         return finalFile.absolutePath
     }
 
-    private fun partialFile(name: String, expected: ByteArray): File {
+    private fun partialFile(name: String, relativePath: String, expected: ByteArray): File {
         val dir = File(context.getExternalFilesDir(null), "received").apply { mkdirs() }
-        val digest = MessageDigest.getInstance("SHA-256").digest(name.toByteArray(Charsets.UTF_8) + expected)
+        val digest = MessageDigest.getInstance("SHA-256").digest((relativePath + "/" + name).toByteArray(Charsets.UTF_8) + expected)
         val id = digest.joinToString("") { "%02x".format(it) }
         return File(dir, "$id.part")
     }
@@ -377,12 +378,15 @@ class TransferEngine(private val context: Context) {
         }
     }
 
-    private fun uniqueFileName(name: String): String {
+    private fun sanitizeRelativePath(path: String): String = path.replace('\\\\', '/').split('/').map { it.trim().replace(Regex("[^A-Za-z0-9 _.-]"), "_") }.filter { it.isNotBlank() && it != "." && it != ".." }.joinToString("/")
+
+    private fun uniqueFileName(name: String, relativePath: String): String {
         val dir = if (Build.VERSION.SDK_INT >= 29) {
-            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Miax_so")
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Miax_so" + if (relativePath.isBlank()) "" else "/$relativePath")
         } else {
-            File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Miax_so")
+            File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Miax_so" + if (relativePath.isBlank()) "" else "/$relativePath")
         }
+        dir.mkdirs()
         var candidate = name
         var index = 1
         while (File(dir, candidate).exists()) {
