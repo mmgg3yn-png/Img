@@ -84,7 +84,36 @@ class MainActivity : Activity(), TransferEngine.Listener {
     private fun addCard(parent: LinearLayout, title: String, detail: String, accent: Int, action: () -> Unit) {
         val card = TextView(this).apply {
             text = "$title\n$detail"; textSize = 17f; setTextColor(Color.WHITE)
-            setPadding(20, 18, 20, 18); background = MiaxGlass.surface(); setOnClickListener { action() }
+            setPadding(20, 18, 20, 18); background = MiaxGlass.surface()
+            elevation = 10f
+            setOnClickListener { action() }
+        }
+        var downX = 0f
+        var downY = 0f
+        var dragged = false
+        card.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX - view.translationX
+                    downY = event.rawY - view.translationY
+                    dragged = false
+                    view.animate().scaleX(0.985f).scaleY(0.985f).setDuration(90).start()
+                    false
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (kotlin.math.abs(dx) > 12 || kotlin.math.abs(dy) > 12) dragged = true
+                    if (dragged) { view.translationX = dx.coerceIn(-36f, 36f); view.translationY = dy.coerceIn(-24f, 24f) }
+                    dragged
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(150).start()
+                    if (dragged) view.animate().translationX(0f).translationY(0f).setDuration(220).start()
+                    dragged
+                }
+                else -> false
+            }
         }
         val lp = LinearLayout.LayoutParams(-1, -2); lp.setMargins(0, 7, 0, 7)
         parent.addView(card, lp)
