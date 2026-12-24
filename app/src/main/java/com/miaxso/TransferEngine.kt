@@ -127,6 +127,7 @@ class TransferEngine(private val context: Context) {
                         }
                         out.flush()
                     }
+                    socket.shutdownOutput()
                     if (DataInputStream(socket.getInputStream()).readUTF() != "OK") throw IllegalStateException("لم يتم تأكيد سلامة الملف")
                 }
                 listener.onStatus("اكتمل الإرسال بنجاح")
@@ -141,7 +142,7 @@ class TransferEngine(private val context: Context) {
                 val input = DataInputStream(BufferedInputStream(s.getInputStream(), BUFFER_SIZE))
                 val name = input.readUTF().substringAfterLast('/').take(240).ifBlank { "received_file" }
                 val size = input.readLong()
-                require(size in 0..(50L * 1024 * 1024 * 1024)) { "حجم الملف غير صالح أو يتجاوز 50 GB" }
+                require(size == -1L || size in 0..(50L * 1024 * 1024 * 1024)) { "حجم الملف غير صالح أو يتجاوز 50 GB" }
                 val hashLength = input.readInt()
                 require(hashLength == 32) { "بصمة الملف غير صالحة" }
                 val expected = ByteArray(hashLength); input.readFully(expected)
@@ -166,10 +167,15 @@ class TransferEngine(private val context: Context) {
         val digest = MessageDigest.getInstance("SHA-256")
         temp.outputStream().buffered(BUFFER_SIZE).use { out ->
             val buffer = ByteArray(BUFFER_SIZE); var received = 0L
-            while (received < size) {
-                val n = input.read(buffer, 0, minOf(buffer.size.toLong(), size - received).toInt())
-                if (n < 0) throw IllegalStateException("انقطع الاتصال أثناء النقل")
+            while (size < 0 || received < size) {
+                val wanted = if (size < 0) buffer.size else minOf(buffer.size.toLong(), size - received).toInt()
+                val n = input.read(buffer, 0, wanted)
+                if (n < 0) {
+                    if (size >= 0 && received != size) throw IllegalStateException("انقطع الاتصال أثناء النقل")
+                    break
+                }
                 out.write(buffer, 0, n); digest.update(buffer, 0, n); received += n
+                if (received > 50L * 1024 * 1024 * 1024) throw IllegalStateException("الملف يتجاوز 50 GB")
                 listener.onProgress(received, size)
             }
         }
@@ -199,7 +205,8 @@ class TransferEngine(private val context: Context) {
                 throw e
             }
         }
-        val finalFile = File(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Miax_so").apply { mkdirs() }, safeName)
+        val legacyDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Miax_so").apply { mkdirs() }
+        val finalFile = File(legacyDir, safeName)
         if (finalFile.exists()) finalFile.delete()
         if (!temp.renameTo(finalFile)) throw IllegalStateException("تعذر حفظ الملف")
         return finalFile.absolutePath
