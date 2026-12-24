@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Miax_so Snake</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080d20;color:#fff;font:16px system-ui;display:grid;place-items:center;min-height:100vh}
+main{width:min(92vw,440px);text-align:center}h1{color:#53e5ff}canvas{width:100%;background:#111a35;border:1px solid #33466e;border-radius:18px;touch-action:none}
+button{background:linear-gradient(120deg,#13c9ef,#873cff);border:0;border-radius:12px;color:white;padding:12px 22px;font-weight:700;margin:8px}
+</style><main><h1>Miax_so • Snake</h1><p>Score: <b id="score">0</b></p><canvas id="game" width="400" height="400"></canvas><p><button onclick="start()">Start / Restart</button></p><small>Use arrow keys or swipe to play</small></main>
+<script>
+const c=document.getElementById('game'),x=c.getContext('2d'),n=20,s=20;let snake,dir,food,score,timer;
+function start(){clearInterval(timer);snake=[{x:8,y:10},{x:7,y:10},{x:6,y:10}];dir={x:1,y:0};score=0;food={x:14,y:10};document.getElementById('score').textContent=0;draw();timer=setInterval(step,115)}
+function draw(){x.fillStyle='#111a35';x.fillRect(0,0,400,400);x.fillStyle='#4de4ff';snake.forEach(p=>x.fillRect(p.x*s+2,p.y*s+2,16,16));x.fillStyle='#b56aff';x.fillRect(food.x*s+2,food.y*s+2,16,16)}
+function step(){let h={x:snake[0].x+dir.x,y:snake[0].y+dir.y};if(h.x<0||h.y<0||h.x>=n||h.y>=n||snake.some(p=>p.x===h.x&&p.y===h.y)){clearInterval(timer);return}snake.unshift(h);if(h.x===food.x&&h.y===food.y){score++;document.getElementById('score').textContent=score;food={x:Math.random()*n|0,y:Math.random()*n|0}}else snake.pop();draw()}
+onkeydown=e=>{let d={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[e.key];if(d&&!(d[0]===-dir.x&&d[1]===-dir.y))dir={x:d[0],y:d[1]}};
+let sx=0,sy=0;c.ontouchstart=e=>{sx=e.touches[0].clientX;sy=e.touches[0].clientY};c.ontouchend=e=>{let dx=e.changedTouches[0].clientX-sx,dy=e.changedTouches[0].clientY-sy;let d=Math.abs(dx)>Math.abs(dy)?[Math.sign(dx),0]:[0,Math.sign(dy)];if(!(d[0]===-dir.x&&d[1]===-dir.y))dir={x:d[0],y:d[1]}};
+start();
+</script></html>
