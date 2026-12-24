@@ -57,9 +57,9 @@ class TransferEngine(private val context: Context) {
                 val ss = ServerSocket(0).apply { reuseAddress = true }
                 server = ss
                 pairingCode = (SecureRandom().nextInt(900000) + 100000).toString()
-                listener.onPairingCode(pairingCode)
                 advertise(ss.localPort, listener)
                 listener.onStatus("جاهز للاستقبال — ابحث عن هذا الهاتف من الجهاز الآخر")
+                listener.onPairingCode(pairingCode)
                 while (running.get()) {
                     val socket = ss.accept()
                     Thread { handleIncoming(socket, listener) }.start()
