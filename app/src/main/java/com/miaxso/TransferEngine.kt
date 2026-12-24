@@ -159,6 +159,7 @@ class TransferEngine(private val context: Context) {
                         val buffer = ByteArray(MAX_CHUNK)
                         var sent = 0L
                         while (true) {
+                            awaitTransferPermission()
                             val n = input.read(buffer)
                             if (n < 0) break
                             writeEncryptedChunk(out, key, buffer.copyOf(n))
@@ -175,6 +176,8 @@ class TransferEngine(private val context: Context) {
     }
 
     fun sendBatch(peer: MiaxPeer, files: List<MiaxTransferFile>, pin: String, listener: Listener) {
+        cancelled = false
+        paused = false
         Thread {
             for ((index, file) in files.withIndex()) {
                 val latch = CountDownLatch(1)
