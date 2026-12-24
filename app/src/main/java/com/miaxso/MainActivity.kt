@@ -138,6 +138,22 @@ class MainActivity : Activity(), TransferEngine.Listener {
                 }
             }
         })
+        box.addView(button("البحث عن أجهزة Bluetooth المقترنة", purple) {
+            withBluetoothPermission {
+                engine.discoverBluetooth(this) { peer ->
+                    runOnUiThread {
+                        val key = "bt:" + peer.name
+                        if (!peers.containsKey(key)) {
+                            peers[key] = peer
+                            box.addView(button("Bluetooth • ${peer.name} — اختر", purple) {
+                                selectedPeer = peer
+                                askPairingPin()
+                            })
+                        }
+                    }
+                }
+            }
+        })
         box.addView(button("اختيار ملفات للإرسال", purple) {
             if (selectedPeer == null) toast("ابحث عن جهاز واختره أولاً") else askPairingPin()
         })
@@ -197,7 +213,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
         val box = page("استقبال الملفات")
         status = label("شغّل الاستقبال هنا، ثم ابحث عن هذا الهاتف من الهاتف المرسل.")
         box.addView(status)
-        box.addView(button("تشغيل الاستقبال", cyan) { engine.startReceiving(this) })
+        box.addView(button("تشغيل الاستقبال", cyan) { withBluetoothPermission { engine.startReceiving(this) } })
         box.addView(label("سيظهر رمز اقتران من 6 أرقام بعد تشغيل الاستقبال. لا تشاركه إلا مع الشخص الذي تريد استقبال ملف منه."))
         box.addView(button("إيقاف الاستقبال", purple) { engine.stop(); status.text = "تم إيقاف الاستقبال" })
         addProgress(box)
@@ -368,6 +384,27 @@ class MainActivity : Activity(), TransferEngine.Listener {
         val mb = kb / 1024
         if (mb < 1024) return String.format("%.1f MB", mb)
         return String.format("%.2f GB", mb / 1024)
+    }
+
+    private var pendingBluetoothAction: (() -> Unit)? = null
+    private val bluetoothPermissionRequest = 4103
+
+    private fun withBluetoothPermission(action: () -> Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            pendingBluetoothAction = action
+            requestPermissions(arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT), bluetoothPermissionRequest)
+        } else action()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == bluetoothPermissionRequest) {
+            val action = pendingBluetoothAction
+            pendingBluetoothAction = null
+            if (grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) action?.invoke()
+            else toast("إذن Bluetooth مطلوب لاستخدام النقل عبر Bluetooth")
+        }
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
