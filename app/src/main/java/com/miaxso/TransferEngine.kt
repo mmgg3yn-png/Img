@@ -339,7 +339,6 @@ class TransferEngine(private val context: Context) {
         registration = null
         try { server?.close() } catch (_: Exception) {}
         server = null
-        try { context.startService(android.content.Intent(context, TransferForegroundService::class.java).apply { action = TransferForegroundService.ACTION_STOP }) }
-        catch (_: Exception) { context.stopService(android.content.Intent(context, TransferForegroundService::class.java)) }
+        context.stopService(android.content.Intent(context, TransferForegroundService::class.java))
     }
 }
