@@ -115,7 +115,7 @@ class MainActivity : Activity(), TransferEngine.Listener {
 
     private fun openPicker() {
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+            addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"; putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }, pickFile)
     }
 
@@ -123,12 +123,15 @@ class MainActivity : Activity(), TransferEngine.Listener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == pickFile && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
             val peer = selectedPeer ?: return toast("اختر الجهاز أولاً")
-            val name = queryName(uri)
-            val size = querySize(uri)
-            status.text = "جارٍ إرسال $name إلى ${peer.name}"
-            engine.send(peer, uri, name, size, pendingPin, this)
+            val uris = ArrayList<Uri>()
+            data?.clipData?.let { clip ->
+                for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
+            } ?: data?.data?.let { uris.add(it) }
+            if (uris.isEmpty()) return
+            val files = uris.map { uri -> MiaxTransferFile(uri, queryName(uri), querySize(uri)) }
+            status.text = "جارٍ إرسال ${files.size} ملف إلى ${peer.name}"
+            engine.sendBatch(peer, files, pendingPin, this)
         }
     }
 
