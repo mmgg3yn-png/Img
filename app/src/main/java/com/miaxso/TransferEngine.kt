@@ -48,6 +48,19 @@ class TransferEngine(private val context: Context) {
     private var registration: NsdManager.RegistrationListener? = null
     private var discovery: NsdManager.DiscoveryListener? = null
     private val running = AtomicBoolean(false)
+    @Volatile private var paused = false
+    @Volatile private var cancelled = false
+    private val pauseMonitor = Object()
+
+    fun pauseTransfer() { paused = true }
+    fun resumeTransfer() { synchronized(pauseMonitor) { paused = false; pauseMonitor.notifyAll() } }
+    fun cancelTransfer() { cancelled = true; resumeTransfer() }
+    private fun awaitTransferPermission() {
+        synchronized(pauseMonitor) {
+            while (paused && !cancelled) pauseMonitor.wait()
+        }
+        if (cancelled) throw InterruptedException("تم إلغاء النقل")
+    }
     @Volatile private var pairingCode: String = ""
 
     fun startReceiving(listener: Listener) {
@@ -334,7 +347,7 @@ class TransferEngine(private val context: Context) {
         discovery = null
     }
     fun stop() {
-        running.set(false); stopDiscovery()
+        running.set(false); cancelled = true; resumeTransfer(); stopDiscovery()
         registration?.let { try { nsd.unregisterService(it) } catch (_: Exception) {} }
         registration = null
         try { server?.close() } catch (_: Exception) {}
