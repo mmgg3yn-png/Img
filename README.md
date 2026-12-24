@@ -18,8 +18,8 @@ Miax_so is an Android file-sharing app with offline mini-games.
 - GitHub Actions workflow for debug and release APK builds.
 
 ## Important limitations
-- Current discovery and transfer require both devices to be connected to the same local Wi-Fi network.
-- Wi-Fi Direct peer pairing, Bluetooth fallback, encrypted application-level transport, multi-recipient transfer, and interrupted-transfer resume are not implemented yet.
+- Current discovery and transfer require both devices to be connected to the same local Wi-Fi network. The six-digit code is a short-range pairing secret; only share it with the intended sender.
+- Wi-Fi Direct peer pairing, Bluetooth fallback, background/foreground-service transfers, multi-recipient transfer, and interrupted-transfer resume are not implemented yet. The receiver must remain open in the app while waiting for a transfer.
 - A release APK produced by CI is unsigned for store distribution unless a signing key is configured. Do not install APKs from untrusted sources.
 - Performance depends on the Wi-Fi hardware, access point, and both phones. No fixed speed is guaranteed.
 
