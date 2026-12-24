@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class MiaxPeer(val name: String, val host: InetAddress, val port: Int)
+data class MiaxTransferFile(val uri: android.net.Uri, val name: String, val size: Long)
 
 class TransferEngine(private val context: Context) {
     interface Listener {
@@ -155,6 +156,34 @@ class TransferEngine(private val context: Context) {
                 }
                 listener.onStatus("اكتمل الإرسال المشفر بنجاح")
             } catch (e: Exception) { listener.onError(e.message ?: "فشل الإرسال") }
+        }.start()
+    }
+
+    fun sendBatch(peer: MiaxPeer, files: List<MiaxTransferFile>, pin: String, listener: Listener) {
+        Thread {
+            for ((index, file) in files.withIndex()) {
+                val latch = CountDownLatch(1)
+                var failed = false
+                val relay = object : Listener {
+                    override fun onStatus(message: String) {
+                        listener.onStatus("(${index + 1}/${files.size}) $message")
+                        if (message == "اكتمل الإرسال المشفر بنجاح") latch.countDown()
+                    }
+                    override fun onPairingCode(code: String) {}
+                    override fun onProgress(done: Long, total: Long) { listener.onProgress(done, total) }
+                    override fun onIncoming(name: String, size: Long, decision: (Boolean) -> Unit) { decision(false) }
+                    override fun onReceived(fileName: String) {}
+                    override fun onError(message: String) {
+                        failed = true
+                        listener.onError("${file.name}: $message")
+                        latch.countDown()
+                    }
+                }
+                send(peer, file.uri, file.name, file.size, pin, relay)
+                latch.await()
+                if (failed) return@Thread
+            }
+            listener.onStatus("اكتمل إرسال جميع الملفات (${files.size})")
         }.start()
     }
 
